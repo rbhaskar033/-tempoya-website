@@ -47,50 +47,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runtime_sa="$(gcloud functions describe diagnoseFraudDefense \
-            --gen2 --region=asia-south1 --project=tempoya \
-            --format='value(serviceConfig.serviceAccountEmail)')"
+          runtime_sa="$(gcloud functions describe diagnoseFraudDefense --gen2 --region=asia-south1 --project=tempoya --format='value(serviceConfig.serviceAccountEmail)')"
           if [[ -z "$runtime_sa" ]]; then
             echo "::error::Could not resolve diagnoseFraudDefense runtime service account"
             exit 1
           fi
           echo "Granting reCAPTCHA Enterprise Agent to diagnostic runtime service account: $runtime_sa"
-          gcloud projects add-iam-policy-binding tempoya \
-            --member="serviceAccount:$runtime_sa" \
-            --role="roles/recaptchaenterprise.agent" \
-            --quiet
+          gcloud projects add-iam-policy-binding tempoya --member="serviceAccount:$runtime_sa" --role="roles/recaptchaenterprise.agent" --quiet
 
       - name: Ensure callable Cloud Run services allow public invocation
         shell: bash
         run: |
           set -euo pipefail
-          functions=(
-            diagnoseFraudDefense
-            createRazorpayVerificationOrder
-            verifyRazorpayVerificationPayment
-            createRazorpayBookingOrder
-            verifyRazorpayBookingPayment
-          )
-
+          functions=(diagnoseFraudDefense createRazorpayVerificationOrder verifyRazorpayVerificationPayment createRazorpayBookingOrder verifyRazorpayBookingPayment)
           for function_name in "${functions[@]}"; do
-            service_resource="$(gcloud functions describe "$function_name" \
-              --gen2 \
-              --region=asia-south1 \
-              --project=tempoya \
-              --format='value(serviceConfig.service)')"
-
+            service_resource="$(gcloud functions describe "$function_name" --gen2 --region=asia-south1 --project=tempoya --format='value(serviceConfig.service)')"
             if [[ -z "$service_resource" ]]; then
               echo "::error::Could not resolve Cloud Run service for Firebase function $function_name"
               exit 1
             fi
-
             service_name="${service_resource##*/}"
             echo "Granting Cloud Run invocation to callable service: $service_name"
-
-            gcloud run services add-iam-policy-binding "$service_name" \
-              --region=asia-south1 \
-              --project=tempoya \
-              --member="allUsers" \
-              --role="roles/run.invoker" \
-              --quiet
+            gcloud run services add-iam-policy-binding "$service_name" --region=asia-south1 --project=tempoya --member="allUsers" --role="roles/run.invoker" --quiet
           done
