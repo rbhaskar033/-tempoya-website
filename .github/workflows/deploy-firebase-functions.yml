@@ -43,7 +43,7 @@ jobs:
       - name: Deploy TEMPOYA security diagnostic and Razorpay functions to Firebase
         run: npx --yes firebase-tools deploy --only functions:diagnoseFraudDefense,functions:createRazorpayVerificationOrder,functions:verifyRazorpayVerificationPayment,functions:createRazorpayBookingOrder,functions:verifyRazorpayBookingPayment --project tempoya --non-interactive
 
-      - name: Grant Fraud Defense assessment permission to diagnostic runtime service account
+      - name: Verify Fraud Defense runtime permission and deployed callable services
         shell: bash
         run: |
           set -euo pipefail
@@ -52,21 +52,18 @@ jobs:
             echo "::error::Could not resolve diagnoseFraudDefense runtime service account"
             exit 1
           fi
-          echo "Granting reCAPTCHA Enterprise Agent to diagnostic runtime service account: $runtime_sa"
-          gcloud projects add-iam-policy-binding tempoya --member="serviceAccount:$runtime_sa" --role="roles/recaptchaenterprise.agent" --quiet
-
-      - name: Ensure callable Cloud Run services allow public invocation
-        shell: bash
-        run: |
-          set -euo pipefail
-          functions=(diagnoseFraudDefense createRazorpayVerificationOrder verifyRazorpayVerificationPayment createRazorpayBookingOrder verifyRazorpayBookingPayment)
+          echo "Checking reCAPTCHA Enterprise Agent for runtime service account: $runtime_sa"
+          role_binding="$(gcloud projects get-iam-policy tempoya --flatten='bindings[].members' --filter="bindings.role=roles/recaptchaenterprise.agent AND bindings.members=serviceAccount:$runtime_sa" --format='value(bindings.role)')"
+          if [[ "$role_binding" != "roles/recaptchaenterprise.agent" ]]; then
+            echo "::error::Runtime service account is missing roles/recaptchaenterprise.agent. Grant this role to $runtime_sa in Google Cloud IAM."
+            exit 1
+          fi
+          functions=(diagnoseFraudDefense createRazorpayVerificationOrder verifyRazorpayVerificationPayment createRazorpayBookingOrder verifyRazorpayBookingOrder)
           for function_name in "${functions[@]}"; do
             service_resource="$(gcloud functions describe "$function_name" --gen2 --region=asia-south1 --project=tempoya --format='value(serviceConfig.service)')"
             if [[ -z "$service_resource" ]]; then
-              echo "::error::Could not resolve Cloud Run service for Firebase function $function_name"
+              echo "::error::Could not resolve deployed Cloud Run service for Firebase function $function_name"
               exit 1
             fi
-            service_name="${service_resource##*/}"
-            echo "Granting Cloud Run invocation to callable service: $service_name"
-            gcloud run services add-iam-policy-binding "$service_name" --region=asia-south1 --project=tempoya --member="allUsers" --role="roles/run.invoker" --quiet
+            echo "Verified deployed callable service: ${service_resource##*/}"
           done
