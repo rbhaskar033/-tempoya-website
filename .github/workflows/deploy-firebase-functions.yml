@@ -47,17 +47,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runtime_sa="$(gcloud functions describe diagnoseFraudDefense \\
-            --gen2 --region=asia-south1 --project=tempoya \\
+          runtime_sa="$(gcloud functions describe diagnoseFraudDefense \
+            --gen2 --region=asia-south1 --project=tempoya \
             --format='value(serviceConfig.serviceAccountEmail)')"
           if [[ -z "$runtime_sa" ]]; then
             echo "::error::Could not resolve diagnoseFraudDefense runtime service account"
             exit 1
           fi
           echo "Granting reCAPTCHA Enterprise Agent to diagnostic runtime service account: $runtime_sa"
-          gcloud projects add-iam-policy-binding tempoya \\
-            --member="serviceAccount:$runtime_sa" \\
-            --role="roles/recaptchaenterprise.agent" \\
+          gcloud projects add-iam-policy-binding tempoya \
+            --member="serviceAccount:$runtime_sa" \
+            --role="roles/recaptchaenterprise.agent" \
             --quiet
 
       - name: Ensure callable Cloud Run services allow public invocation
@@ -65,7 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           functions=(
-            diagnoseFraudDefense\n            createRazorpayVerificationOrder
+            diagnoseFraudDefense
+            createRazorpayVerificationOrder
             verifyRazorpayVerificationPayment
             createRazorpayBookingOrder
             verifyRazorpayBookingPayment
