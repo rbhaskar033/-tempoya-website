@@ -58,7 +58,7 @@ jobs:
             echo "::error::Runtime service account is missing roles/recaptchaenterprise.agent. Grant this role to $runtime_sa in Google Cloud IAM."
             exit 1
           fi
-          functions=(diagnoseFraudDefense createRazorpayVerificationOrder verifyRazorpayVerificationPayment createRazorpayBookingOrder verifyRazorpayBookingOrder)
+          functions=(diagnoseFraudDefense createRazorpayVerificationOrder verifyRazorpayVerificationPayment createRazorpayBookingOrder verifyRazorpayBookingPayment)
           for function_name in "${functions[@]}"; do
             service_resource="$(gcloud functions describe "$function_name" --gen2 --region=asia-south1 --project=tempoya --format='value(serviceConfig.service)')"
             if [[ -z "$service_resource" ]]; then
