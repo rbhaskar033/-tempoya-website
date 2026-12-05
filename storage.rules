@@ -14,9 +14,19 @@ service firebase.storage {
     // Chat photos: only signed-in members of the mutual match can read them.
     // Files are immutable; each sender can create files only in their own folder.
     match /chatPhotos/{matchId}/{userId}/{fileName} {
+      function isBlockedBetween(userA, userB) {
+        return firestore.exists(/databases/(default)/documents/blocks/$(userA + '_' + userB))
+          || firestore.exists(/databases/(default)/documents/blocks/$(userB + '_' + userA));
+      }
       function isMatchMember() {
+        let matchPath = /databases/(default)/documents/matches/$(matchId);
+        let matchData = firestore.get(matchPath).data;
         return request.auth != null
-          && request.auth.uid in firestore.get(/databases/(default)/documents/matches/$(matchId)).data.members;
+          && firestore.exists(matchPath)
+          && matchData.members is list
+          && matchData.members.size() == 2
+          && request.auth.uid in matchData.members
+          && !isBlockedBetween(matchData.members[0], matchData.members[1]);
       }
       allow read: if isMatchMember();
       allow create: if isMatchMember()
