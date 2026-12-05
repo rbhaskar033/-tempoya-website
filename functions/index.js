@@ -336,3 +336,13 @@ exports.verifyRazorpayBookingPayment = onCall(
   }
 );
 
+
+
+// Authenticated safety and consent-based live-location callables.
+const safety = require("./safety");
+exports.saveEmergencyContact = safety.saveEmergencyContact;
+exports.requestSOS = safety.requestSOS;
+exports.startLiveLocationShare = safety.startLiveLocationShare;
+exports.updateLiveLocationShare = safety.updateLiveLocationShare;
+exports.stopLiveLocationShare = safety.stopLiveLocationShare;
+exports.confirmBookingCompletion = safety.confirmBookingCompletion;
