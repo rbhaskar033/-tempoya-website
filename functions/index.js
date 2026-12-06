@@ -11,6 +11,15 @@ function requireAuth(request) {
   return request.auth.uid;
 }
 
+// Global launch gate: all real payment collection and verification remain disabled
+// until the complete security and end-to-end launch review is approved.
+const TEMPOYA_LIVE_PAYMENTS_ENABLED = false;
+function requirePaymentsEnabled() {
+  if (!TEMPOYA_LIVE_PAYMENTS_ENABLED) {
+    throw new HttpsError("failed-precondition", "TEMPOYA payments are temporarily disabled pending final security approval.");
+  }
+}
+
 const { GoogleAuth } = require("google-auth-library");
 const RECAPTCHA_ENTERPRISE_SITE_KEY = "6LfdwhluAAAAAC0hcyt2TgXk5or3JNDrEQxATrMH";
 function isAllowedFraudDefenseHostname(hostname) {
@@ -127,6 +136,7 @@ async function razorpayRequest(path, options = {}) {
 exports.createRazorpayVerificationOrder = onCall(
   { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET], enforceAppCheck:true },
   async request => {
+    requirePaymentsEnabled();
     const uid = requireAuth(request);
     await verifyFraudDefenseToken(request.data?.recaptchaToken, "verification_checkout", request);
     const countryCode = String(request.data?.countryCode || "").toUpperCase();
@@ -173,6 +183,7 @@ exports.createRazorpayVerificationOrder = onCall(
 exports.verifyRazorpayVerificationPayment = onCall(
   { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
   async request => {
+    requirePaymentsEnabled();
     const uid=requireAuth(request);
     await verifyFraudDefenseToken(request.data?.recaptchaToken, "verification_payment", request);
     const orderId=String(request.data?.razorpay_order_id||"");
@@ -244,6 +255,7 @@ function bookingMinorUnits(amount,currency) {
 exports.createRazorpayBookingOrder = onCall(
   { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
   async request => {
+    requirePaymentsEnabled();
     const uid=requireAuth(request);
     await verifyFraudDefenseToken(request.data?.recaptchaToken, "booking_checkout", request);
     const bookingId=String(request.data?.bookingId||"").trim();
@@ -297,6 +309,7 @@ exports.createRazorpayBookingOrder = onCall(
 exports.verifyRazorpayBookingPayment = onCall(
   { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
   async request => {
+    requirePaymentsEnabled();
     const uid=requireAuth(request);
     await verifyFraudDefenseToken(request.data?.recaptchaToken, "booking_payment", request);
     const orderId=String(request.data?.razorpay_order_id||"");
