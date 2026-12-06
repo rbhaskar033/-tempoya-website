@@ -25,6 +25,7 @@ import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.FirebaseException
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.FieldValue
@@ -123,7 +124,7 @@ class MainActivity : ComponentActivity() {
             override fun onVerificationCompleted(credential: com.google.firebase.auth.PhoneAuthCredential) {
                 auth.signInWithCredential(credential).addOnCompleteListener { busy = false; authMessage = if (it.isSuccessful) "Phone verified." else "Verification failed." }
             }
-            override fun onVerificationFailed(e: Exception) { busy = false; authMessage = e.message ?: "OTP could not be sent." }
+            override fun onVerificationFailed(e: FirebaseException) { busy = false; authMessage = e.message ?: "OTP could not be sent." }
             override fun onCodeSent(id: String, token: PhoneAuthProvider.ForceResendingToken) { busy = false; verificationId = id; resendToken = token; authMessage = "OTP sent. Enter the code." }
         }
         PhoneAuthProvider.verifyPhoneNumber(PhoneAuthOptions.newBuilder(auth).setPhoneNumber(phone).setTimeout(60, TimeUnit.SECONDS).setActivity(this).setCallbacks(callbacks).build())
@@ -201,7 +202,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginLocationPermission() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) publishCurrentLocation()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startLiveLocationShare(pendingBookingId)
         else locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
