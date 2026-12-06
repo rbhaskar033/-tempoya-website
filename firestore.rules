@@ -212,6 +212,40 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Server-controlled safety data. Clients cannot forge SOS or location records.
+    match /privateEmergencyContacts/{userId} {
+      allow read, write: if false;
+    }
+
+    match /sosEvents/{eventId} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Precise location is visible only to the two participants while the share is active.
+    match /liveLocationShares/{shareId} {
+      allow read: if signedIn()
+        && request.auth.uid in resource.data.members
+        && resource.data.status == 'active'
+        && resource.data.expiresAt is timestamp
+        && resource.data.expiresAt > request.time;
+      allow create, update, delete: if false;
+    }
+
+    match /emergencyContactDevices/{userId}/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /notifications/{userId}/items/{notificationId} {
+      allow read: if owner(userId);
+      allow create, update, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow read: if signedIn() && request.auth.token.admin == true;
+      allow write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
