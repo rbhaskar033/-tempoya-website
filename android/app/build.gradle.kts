@@ -21,8 +21,32 @@ android {
         buildConfigField("String", "FIREBASE_ANDROID_APP_ID", "\"$firebaseAndroidAppId\"")
     }
 
+    val releaseStoreFile = providers.gradleProperty("TEMPOYA_RELEASE_STORE_FILE").orNull
+    val releaseStorePassword = providers.gradleProperty("TEMPOYA_RELEASE_STORE_PASSWORD").orNull
+    val releaseKeyAlias = providers.gradleProperty("TEMPOYA_RELEASE_KEY_ALIAS").orNull
+    val releaseKeyPassword = providers.gradleProperty("TEMPOYA_RELEASE_KEY_PASSWORD").orNull
+    val signRelease = providers.gradleProperty("TEMPOYA_SIGN_RELEASE").orNull == "true"
+
+    signingConfigs {
+        if (signRelease) {
+            check(!releaseStoreFile.isNullOrBlank()) { "Missing TEMPOYA_RELEASE_STORE_FILE" }
+            check(!releaseStorePassword.isNullOrBlank()) { "Missing TEMPOYA_RELEASE_STORE_PASSWORD" }
+            check(!releaseKeyAlias.isNullOrBlank()) { "Missing TEMPOYA_RELEASE_KEY_ALIAS" }
+            check(!releaseKeyPassword.isNullOrBlank()) { "Missing TEMPOYA_RELEASE_KEY_PASSWORD" }
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (signRelease) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
