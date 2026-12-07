@@ -46,9 +46,45 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon clean assembleDebug
 
-      - name: Build release AAB
+      - name: Decode release keystore
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          mkdir -p "$RUNNER_TEMP/tempoya-signing"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tempoya-signing/tempoya-release-key.jks"
+          test -s "$RUNNER_TEMP/tempoya-signing/tempoya-release-key.jks"
+
+      - name: Build signed release AAB
+        if: github.event_name != 'pull_request'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          ./gradlew --no-daemon bundleRelease \
+            -PTEMPOYA_SIGN_RELEASE=true \
+            -PTEMPOYA_RELEASE_STORE_FILE="$RUNNER_TEMP/tempoya-signing/tempoya-release-key.jks" \
+            -PTEMPOYA_RELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
+            -PTEMPOYA_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
+            -PTEMPOYA_RELEASE_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+
+      - name: Build unsigned release AAB for pull request validation
+        if: github.event_name == 'pull_request'
         working-directory: android
         run: ./gradlew --no-daemon bundleRelease
+
+      - name: Verify release AAB signature
+        if: github.event_name != 'pull_request'
+        run: |
+          AAB="$(find android/app/build/outputs/bundle/release -name '*.aab' -print -quit)"
+          test -n "$AAB"
+          jarsigner -verify -verbose -certs "$AAB" >/dev/null
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
