@@ -185,8 +185,11 @@ class MainActivity : ComponentActivity() {
         val age = ageText.toIntOrNull()
         val uid = auth.currentUser?.uid ?: return
         if (name.trim().length < 2 || age == null || age !in 18..120 || country.isBlank() || language.isBlank() || gender !in setOf("woman", "man", "non_binary", "self_described")) { authMessage = "Enter a valid name, age 18+, country, language and gender."; return }
-        db.collection("users").document(uid).set(mapOf("displayName" to name.trim(), "age" to age, "country" to country.trim(), "preferredLanguage" to language.trim(), "gender" to gender, "phoneNumber" to auth.currentUser?.phoneNumber, "updatedAt" to FieldValue.serverTimestamp()), com.google.firebase.firestore.SetOptions.merge())
-            .addOnSuccessListener { authMessage = "Profile saved." }.addOnFailureListener { authMessage = it.message ?: "Profile save failed." }
+        functions.getHttpsCallable("saveTempoyaProfile").call(mapOf(
+            "displayName" to name.trim(), "age" to age, "country" to country.trim(),
+            "preferredLanguage" to language.trim(), "gender" to gender, "discoverable" to true
+        )).addOnSuccessListener { authMessage = "Profile saved securely." }
+            .addOnFailureListener { authMessage = it.message ?: "Profile save failed." }
     }
 
     private fun saveEmergencyContact(name: String, phone: String, relationship: String) {
@@ -196,7 +199,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestSOS() {
-        functions.getHttpsCallable("requestSOS").call(mapOf("note" to "SOS requested from TEMPOYA Android app"))
+        functions.getHttpsCallable("submitTempoyaSOS").call(mapOf("message" to "SOS requested from TEMPOYA Android app"))
             .addOnSuccessListener { result -> authMessage = result.data.toString() }
             .addOnFailureListener { authMessage = it.message ?: "SOS request failed. Call local emergency services." }
     }
