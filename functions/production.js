@@ -227,7 +227,11 @@ exports.confirmTempoyaMeetingCompletion = onCall({ region: REGION, enforceAppChe
   const sessionRef = db.doc("meetingSessions/" + bookingId);
   let result;
   await db.runTransaction(async tx => {
-    const [bookingSnap, sessionSnap] = await Promise.all([tx.get(bookingRef), tx.get(sessionRef)]);
+    const paymentRef = db.doc("bookingPayments/" + bookingId);
+    const payoutRef = db.doc("payoutReviewCases/" + bookingId);
+    const [bookingSnap, sessionSnap, paymentSnap, payoutSnap] = await Promise.all([
+      tx.get(bookingRef), tx.get(sessionRef), tx.get(paymentRef), tx.get(payoutRef)
+    ]);
     if (!bookingSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found", "Meeting session not found.");
     const booking = bookingSnap.data();
     const session = sessionSnap.data();
@@ -248,8 +252,23 @@ exports.confirmTempoyaMeetingCompletion = onCall({ region: REGION, enforceAppChe
       ...(bothConfirmed ? { completedAt: now } : {}) });
     tx.update(bookingRef, { meetingStatus: status, updatedAt: now,
       ...(bothConfirmed ? { meetingCompletedAt: now } : {}) });
+    let payoutReviewCreated = false;
+    if (bothConfirmed && paymentSnap.exists && paymentSnap.data().status === "paid" && !payoutSnap.exists) {
+      const payment = paymentSnap.data();
+      if (booking.requesterId && booking.targetUserId && Number.isSafeInteger(payment.amount) &&
+          typeof payment.currency === "string" && payment.currency.length === 3) {
+        tx.create(payoutRef, {
+          bookingId, payerUid: booking.requesterId, recipientUid: booking.targetUserId,
+          grossAmountMinor: payment.amount, currency: payment.currency,
+          provider: "razorpay", providerPaymentId: payment.razorpayPaymentId || null,
+          status: "awaiting_settlement_integration", createdAt: now, updatedAt: now,
+          fundsTransferred: false
+        });
+        payoutReviewCreated = true;
+      }
+    }
     result = { confirmed: true, status, bothParticipantsConfirmed: bothConfirmed,
-      fundsReleased: false };
+      payoutReviewCreated, fundsReleased: false };
   });
   return result;
 });
