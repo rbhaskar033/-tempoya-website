@@ -56,3 +56,30 @@ test("a block prevents creating a new match", async () => {
   const db = env.authenticatedContext("alice").firestore();
   await assertFails(setDoc(doc(db, "matches/alice_bob"), {members:["alice","bob"]}));
 });
+
+
+test("clients cannot read or write server-controlled identity verification records", async () => {
+  const db = env.authenticatedContext("alice").firestore();
+  await assertFails(getDoc(doc(db, "verificationRequests/alice")));
+  await assertFails(setDoc(doc(db, "verificationRequests/alice"), { status: "verified" }));
+  await assertFails(setDoc(doc(db, "users/alice"), {
+    displayName: "Alice", age: 25, country: "India", preferredLanguage: "en",
+    gender: "woman", verificationStatus: "verified"
+  }));
+});
+
+test("clients cannot read meeting sessions or admin audit logs", async () => {
+  const db = env.authenticatedContext("alice").firestore();
+  await assertFails(getDoc(doc(db, "meetingSessions/booking-1")));
+  await assertFails(getDoc(doc(db, "adminAuditLogs/log-1")));
+});
+
+test("non-members cannot read another user's private profile", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), "users/bob"), {
+      displayName: "Bob", age: 30, country: "India", preferredLanguage: "en", gender: "man"
+    });
+  });
+  const db = env.authenticatedContext("alice").firestore();
+  await assertFails(getDoc(doc(db, "users/bob")));
+});
