@@ -26,6 +26,18 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+
+    // Private identity documents: only the owning signed-in user may upload/read.
+    // Admin review uses the trusted Firebase Admin SDK, never client-side public reads.
+    match /identity-verification/{userId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(image/(jpeg|png|webp)|application/pdf)');
+      allow update, delete: if false;
+    }
+
     // Deny all other objects unless explicitly allowed above.
     match /{allPaths=**} {
       allow read, write: if false;
