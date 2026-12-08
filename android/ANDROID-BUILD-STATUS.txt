@@ -1,0 +1,26 @@
+TEMPOYA Native Android source package
+Version: 1.2.0 (source work-in-progress)
+Package: com.tempoya.app
+Firebase project: tempoya
+
+Included native work:
+- Approved TEMPOYA welcome artwork bundled unchanged
+- Firebase Phone Auth OTP screen
+- Firestore adult profile fields
+- Emergency contact callable
+- SOS event callable with explicit notification-not-configured fallback
+- Booking-bound, consented live-location share start/update/stop callables
+
+Not complete / not certified:
+- Matching and chat native screens
+- ID document capture and human/admin verification workflow
+- Booking lifecycle and Razorpay payment integration
+- Payment hold/release, refunds, marketplace settlement
+- Push notification device registration and verified SOS delivery
+- Background live-location updates / foreground service / periodic location publishing
+- Admin dashboard and admin RBAC screens
+- E2E device/security test suite
+- Signed release APK/AAB
+
+Build gate:
+The real Firebase Android App ID must be configured via TEMPOYA_FIREBASE_ANDROID_APP_ID in Gradle properties. Register com.tempoya.app in Firebase and add signing SHA-1/SHA-256. This environment has no Android SDK and cannot reach services.gradle.org, so no build was run and no APK/AAB was produced.
