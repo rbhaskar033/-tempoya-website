@@ -83,3 +83,28 @@ test("non-members cannot read another user's private profile", async () => {
   const db = env.authenticatedContext("alice").firestore();
   await assertFails(getDoc(doc(db, "users/bob")));
 });
+
+
+test("clients cannot self-publish a verified or discoverable public profile", async () => {
+  const db = env.authenticatedContext("alice").firestore();
+  const profile = {
+    displayName: "Alice", age: 25, gender: "woman", country: "India",
+    preferredLanguage: "en", photoURL: "", bio: "", discoverable: true
+  };
+  await assertFails(setDoc(doc(db, "publicProfiles/alice"), profile));
+  await assertFails(setDoc(doc(db, "publicProfiles/alice"), {
+    ...profile, discoverable: false, identityVerified: true
+  }));
+});
+
+test("unverified public profiles are not visible to other signed-in users", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), "publicProfiles/bob"), {
+      displayName: "Bob", age: 30, gender: "man", country: "India",
+      preferredLanguage: "en", photoURL: "", bio: "",
+      discoverable: false, identityVerified: false
+    });
+  });
+  const db = env.authenticatedContext("alice").firestore();
+  await assertFails(getDoc(doc(db, "publicProfiles/bob")));
+});
