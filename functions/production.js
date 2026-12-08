@@ -17,6 +17,8 @@ function cleanString(value, max, field) {
   if (!v || v.length > max) throw new HttpsError("invalid-argument", field + " is invalid.");
   return v;
 }
+
+
 async function ensureNotBlocked(a, b) {
   const ids = [a + "_" + b, b + "_" + a];
   const snaps = await Promise.all(ids.map(id => db.doc("blocks/" + id).get()));
@@ -250,6 +252,83 @@ exports.confirmTempoyaMeetingCompletion = onCall({ region: REGION, enforceAppChe
       ...(bothConfirmed ? { meetingCompletedAt: now } : {}) });
     result = { confirmed: true, status, bothParticipantsConfirmed: bothConfirmed,
       fundsReleased: false };
+  });
+  return result;
+});
+// Deterministic block-document references used inside Firestore transactions.
+function blockRefs(a, b) {
+  return [db.doc("blocks/" + a + "_" + b), db.doc("blocks/" + b + "_" + a)];
+}
+
+// Venue selection is a two-party consent flow. A venue is not confirmed until
+// the invited participant accepts the proposal; no payment or location tracking is triggered.
+exports.proposeTempoyaVenue = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const name = cleanString(req.data?.name, 100, "Venue name");
+  const address = cleanString(req.data?.address, 300, "Venue address");
+  const category = cleanString(req.data?.category, 40, "Venue category");
+  if (!["cafe", "restaurant", "mall", "park", "public_place", "other"].includes(category)) {
+    throw new HttpsError("invalid-argument", "Choose a supported public venue category.");
+  }
+  const latitude = Number(req.data?.latitude);
+  const longitude = Number(req.data?.longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    throw new HttpsError("invalid-argument", "A valid map location is required.");
+  }
+  const note = typeof req.data?.note === "string" ? req.data.note.trim().slice(0, 240) : "";
+  const bookingRef = db.doc("bookings/" + bookingId);
+  let result;
+  await db.runTransaction(async tx => {
+    const bookingSnap = await tx.get(bookingRef);
+    if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+    const booking = bookingSnap.data();
+    if (!Array.isArray(booking.members) || booking.members.length !== 2 || !booking.members.includes(uid)) {
+      throw new HttpsError("permission-denied", "Only booking participants can suggest a venue.");
+    }
+    if (booking.status !== "accepted") throw new HttpsError("failed-precondition", "Both participants must accept the booking first.");
+    const blocked = await Promise.all(blockRefs(booking.members[0], booking.members[1]).map(ref => tx.get(ref)));
+    if (blocked.some(snap => snap.exists)) throw new HttpsError("permission-denied", "This meeting is unavailable.");
+    const now = Timestamp.now();
+    const proposal = {
+      name, address, category, latitude, longitude, note,
+      proposedBy: uid, status: "pending", proposedAt: now,
+      respondedAt: null, respondedBy: null
+    };
+    tx.update(bookingRef, { venueProposal: proposal, venueStatus: "pending", updatedAt: now });
+    result = { bookingId, status: "pending", venue: { name, address, category, latitude, longitude } };
+  });
+  return result;
+});
+
+exports.respondTempoyaVenue = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const accept = req.data?.accept === true;
+  const bookingRef = db.doc("bookings/" + bookingId);
+  let result;
+  await db.runTransaction(async tx => {
+    const bookingSnap = await tx.get(bookingRef);
+    if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+    const booking = bookingSnap.data();
+    const proposal = booking.venueProposal;
+    if (!Array.isArray(booking.members) || !booking.members.includes(uid) ||
+        !proposal || proposal.status !== "pending" || proposal.proposedBy === uid) {
+      throw new HttpsError("permission-denied", "Only the other booking participant can respond to a pending venue proposal.");
+    }
+    const blocked = await Promise.all(blockRefs(booking.members[0], booking.members[1]).map(ref => tx.get(ref)));
+    if (blocked.some(snap => snap.exists)) throw new HttpsError("permission-denied", "This meeting is unavailable.");
+    const now = Timestamp.now();
+    const status = accept ? "confirmed" : "declined";
+    tx.update(bookingRef, {
+      venueProposal: { ...proposal, status, respondedAt: now, respondedBy: uid },
+      venueStatus: status, updatedAt: now
+    });
+    result = { bookingId, status, venue: accept ? {
+      name: proposal.name, address: proposal.address, category: proposal.category,
+      latitude: proposal.latitude, longitude: proposal.longitude
+    } : null };
   });
   return result;
 });
