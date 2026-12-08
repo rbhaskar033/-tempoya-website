@@ -56,19 +56,9 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age is int
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age >= 18
           && resource.data.discoverable == true);
-      allow create, update: if owner(userId)
-        && request.resource.data.keys().hasOnly(['displayName','age','gender','country','preferredLanguage','photoURL','bio','discoverable','updatedAt'])
-        && request.resource.data.displayName is string
-        && request.resource.data.age is int
-        && request.resource.data.age >= 18
-        && request.resource.data.gender is string
-        && request.resource.data.gender in ['woman','man','non_binary','self_described']
-        && request.resource.data.country is string
-        && request.resource.data.preferredLanguage is string
-        && request.resource.data.bio is string
-        && request.resource.data.bio.size() <= 240
-        && request.resource.data.discoverable is bool;
-      allow delete: if owner(userId);
+      // Public profiles are written only by trusted Admin SDK callables.
+      // Client writes could otherwise bypass the server-side ID-verification gate.
+      allow create, update, delete: if false;
     }
 
     match /likes/{likeId} {
