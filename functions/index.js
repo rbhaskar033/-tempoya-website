@@ -351,3 +351,55 @@ exports.verifyRazorpayBookingPayment = onCall(
 
 // Register additional authenticated TEMPOYA production workflows.
 Object.assign(exports, require("./production"));
+
+
+// Admin-only full refunds. This does not provide escrow or delayed settlement;
+// Razorpay must confirm the refund and the global payment gate remains disabled.
+exports.refundTempoyaBookingPayment = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    requirePaymentsEnabled();
+    const adminUid=requireAuth(request);
+    if(request.auth.token.admin!==true) throw new HttpsError("permission-denied","Administrator access is required.");
+    const bookingId=String(request.data?.bookingId||"").trim();
+    if(!bookingId||bookingId.length>150) throw new HttpsError("invalid-argument","A valid booking ID is required.");
+    const paymentRef=db.doc("bookingPayments/"+bookingId);
+    const bookingRef=db.doc("bookings/"+bookingId);
+    const refundRef=db.doc("bookingRefunds/"+bookingId);
+    const [pSnap,bSnap,rSnap]=await Promise.all([paymentRef.get(),bookingRef.get(),refundRef.get()]);
+    if(!pSnap.exists||!bSnap.exists) throw new HttpsError("not-found","Paid booking was not found.");
+    const p=pSnap.data();
+    if(p.status!=="paid"||!p.razorpayPaymentId||!Number.isInteger(p.amount)||p.amount<=0)
+      throw new HttpsError("failed-precondition","Only a confirmed captured booking payment can be refunded.");
+    if(rSnap.exists && rSnap.data().status==="processed") return {refunded:true,alreadyRefunded:true,refundId:rSnap.data().razorpayRefundId};
+    if(rSnap.exists && rSnap.data().status==="processing") throw new HttpsError("aborted","A refund is already processing.");
+    await db.runTransaction(async tx=>{
+      const fresh=await tx.get(refundRef);
+      if(fresh.exists && ["processing","processed"].includes(fresh.data().status))
+        throw new HttpsError("aborted","A refund request already exists.");
+      tx.set(refundRef,{bookingId,uid:p.uid,razorpayPaymentId:p.razorpayPaymentId,
+        amount:p.amount,currency:p.currency,status:"processing",requestedBy:adminUid,
+        requestedAt:Timestamp.now(),updatedAt:Timestamp.now()});
+    });
+    try {
+      const refund=await razorpayRequest("/payments/"+encodeURIComponent(p.razorpayPaymentId)+"/refund",{
+        method:"POST",
+        headers:{"X-Razorpay-Account":""},
+        body:JSON.stringify({amount:p.amount,notes:{bookingId,requestedBy:adminUid,purpose:"TEMPOYA full booking refund"}})
+      });
+      await db.runTransaction(async tx=>{
+        const [freshP,freshB]=await Promise.all([tx.get(paymentRef),tx.get(bookingRef)]);
+        if(!freshP.exists||freshP.data().status!=="paid") throw new HttpsError("aborted","Payment state changed during refund.");
+        tx.set(refundRef,{status:"processed",razorpayRefundId:refund.id,processedAt:Timestamp.now(),updatedAt:Timestamp.now()},{merge:true});
+        tx.set(paymentRef,{status:"refunded",refundedAt:Timestamp.now(),razorpayRefundId:refund.id},{merge:true});
+        tx.set(bookingRef,{paymentStatus:"refunded",refundId:refund.id,updatedAt:FieldValue.serverTimestamp()},{merge:true});
+      });
+      return {refunded:true,refundId:refund.id};
+    } catch(error) {
+      await refundRef.set({status:"failed",failureCode:error.code||"provider_error",updatedAt:Timestamp.now()},{merge:true});
+      if(error instanceof HttpsError) throw error;
+      console.error("TEMPOYA booking refund failed",error.message);
+      throw new HttpsError("unavailable","Razorpay did not confirm the refund. Check the provider dashboard before retrying.");
+    }
+  }
+);
