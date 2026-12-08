@@ -253,3 +253,33 @@ exports.confirmTempoyaMeetingCompletion = onCall({ region: REGION, enforceAppChe
   });
   return result;
 });
+
+
+// -----------------------------------------------------------------------------
+// Completion-to-payout review ledger. This records eligibility only; it does not
+// claim that Razorpay funds are escrowed or transfer money to a recipient.
+// Actual settlement remains disabled until a compliant provider transfer flow,
+// recipient KYC, fee policy and reconciliation are implemented and tested.
+// -----------------------------------------------------------------------------
+exports.listTempoyaPayoutReviewQueue = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  uidOf(req);
+  if (req.auth.token.admin !== true) {
+    throw new HttpsError("permission-denied", "Administrator access is required.");
+  }
+  const snap = await db.collection("payoutReviewCases")
+    .where("status", "==", "awaiting_settlement_integration")
+    .orderBy("createdAt", "asc")
+    .limit(50)
+    .get();
+  return {
+    cases: snap.docs.map(doc => {
+      const d = doc.data();
+      return {
+        id: doc.id, bookingId: d.bookingId, recipientUid: d.recipientUid,
+        payerUid: d.payerUid, grossAmountMinor: d.grossAmountMinor,
+        currency: d.currency, createdAt: d.createdAt?.toDate?.().toISOString() || null,
+        status: d.status
+      };
+    })
+  };
+});
