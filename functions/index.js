@@ -349,3 +349,11 @@ exports.verifyRazorpayBookingPayment = onCall(
   }
 );
 
+
+
+// Private identity verification and role-checked admin review callables.
+const identityAdmin = require("./identity-admin");
+exports.submitIdentityVerification = identityAdmin.submitIdentityVerification;
+exports.listIdentityVerificationQueue = identityAdmin.listIdentityVerificationQueue;
+exports.reviewIdentityVerification = identityAdmin.reviewIdentityVerification;
+exports.getIdentityDocumentUrl = identityAdmin.getIdentityDocumentUrl;
