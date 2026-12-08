@@ -11,6 +11,40 @@ service firebase.storage {
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
+    // Identity documents are private and immutable after upload. The owner can
+    // upload/read their own document; administrators receive short-lived signed
+    // URLs only after a server-side custom-claim check.
+    match /identityDocuments/{userId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && fileName.matches('^[A-Za-z0-9_-]{1,80}\\.(pdf|jpg|jpeg|png|webp)
+    // Files are immutable; each sender can create files only in their own folder.
+    match /chatPhotos/{matchId}/{userId}/{fileName} {
+      function isMatchMember() {
+        return request.auth != null
+          && request.auth.uid in firestore.get(/databases/(default)/documents/matches/$(matchId)).data.members;
+      }
+      allow read: if isMatchMember();
+      allow create: if isMatchMember()
+        && request.auth.uid == userId
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update, delete: if false;
+    }
+
+    // Deny all other objects unless explicitly allowed above.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+})
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp))');
+      allow update, delete: if false;
+    }
+
     // Chat photos: only signed-in members of the mutual match can read them.
     // Files are immutable; each sender can create files only in their own folder.
     match /chatPhotos/{matchId}/{userId}/{fileName} {
