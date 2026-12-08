@@ -55,6 +55,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(request.auth.uid))
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age is int
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age >= 18
+          && resource.data.identityVerified == true
           && resource.data.discoverable == true);
       allow create, update: if owner(userId)
         && request.resource.data.keys().hasOnly(['displayName','age','gender','country','preferredLanguage','photoURL','bio','discoverable','updatedAt'])
@@ -67,7 +68,8 @@ service cloud.firestore {
         && request.resource.data.preferredLanguage is string
         && request.resource.data.bio is string
         && request.resource.data.bio.size() <= 240
-        && request.resource.data.discoverable is bool;
+        && request.resource.data.discoverable == false
+        && !request.resource.data.keys().hasAny(['identityVerified','verificationStatus']);
       allow delete: if owner(userId);
     }
 
@@ -186,8 +188,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Payment records and verification flags are server-controlled only.
+    // Payment records, identity review records, meeting sessions and admin
+    // audit logs are server-controlled only. Clients cannot forge review state.
     match /verificationPayments/{userId} {
+      allow read, write: if false;
+    }
+    match /verificationRequests/{userId} {
+      allow read, write: if false;
+    }
+    match /meetingSessions/{bookingId} {
+      allow read, write: if false;
+    }
+    match /adminAuditLogs/{logId} {
       allow read, write: if false;
     }
 
