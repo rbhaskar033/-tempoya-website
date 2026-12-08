@@ -326,14 +326,20 @@ exports.reviewTempoyaIdentityVerification = onCall({ region: REGION, enforceAppC
   if (!["approve", "reject"].includes(decision)) throw new HttpsError("invalid-argument", "Decision must be approve or reject.");
   const ref = db.doc("verificationRequests/" + userId);
   await db.runTransaction(async tx => {
-    const [requestSnap, userSnap] = await Promise.all([tx.get(ref), tx.get(db.doc("users/" + userId))]);
+    const [requestSnap, userSnap, profileSnap] = await Promise.all([
+      tx.get(ref), tx.get(db.doc("users/" + userId)), tx.get(db.doc("publicProfiles/" + userId))
+    ]);
     if (!requestSnap.exists || !userSnap.exists) throw new HttpsError("not-found", "Verification request not found.");
     if (requestSnap.data().status !== "pending") throw new HttpsError("failed-precondition", "This request has already been reviewed.");
     const now = Timestamp.now();
     const verified = decision === "approve";
     tx.update(ref, { status: verified ? "approved" : "rejected", reviewerUid: adminUid, reviewedAt: now, reviewNote });
     tx.set(db.doc("users/" + userId), { verificationStatus: verified ? "verified" : "rejected", updatedAt: now }, { merge: true });
-    tx.set(db.doc("publicProfiles/" + userId), { identityVerified: verified, discoverable: verified && userSnap.data().discoverable === true, updatedAt: now }, { merge: true });
+    tx.set(db.doc("publicProfiles/" + userId), {
+      identityVerified: verified,
+      discoverable: verified && profileSnap.exists && profileSnap.data().discoverable === true,
+      updatedAt: now
+    }, { merge: true });
     tx.create(db.collection("adminAuditLogs").doc(), { adminUid, action: "identity_verification_" + decision,
       targetUserId: userId, createdAt: now });
   });
@@ -365,6 +371,10 @@ exports.proposeTempoyaBookingVenue = onCall({ region: REGION, enforceAppCheck: t
     const booking = snap.data();
     if (!Array.isArray(booking.members) || !booking.members.includes(uid) || booking.status !== "accepted") {
       throw new HttpsError("permission-denied", "Only participants in an accepted booking can propose a venue.");
+    }
+    const blockSnaps = await Promise.all(blockRefs(booking.members[0], booking.members[1]).map(blockRef => tx.get(blockRef)));
+    if (blockSnaps.some(blockSnap => blockSnap.exists)) {
+      throw new HttpsError("permission-denied", "This meeting is unavailable.");
     }
     const otherUid = booking.members.find(member => member !== uid);
     const proposal = { placeId, name, address, category, latitude, longitude, proposedBy: uid,
@@ -427,4 +437,20 @@ exports.getTempoyaAdminOverview = onCall({ region: REGION, enforceAppCheck: true
       status: doc.data().status || "unknown", notificationDelivery: doc.data().notificationDelivery || "unknown",
       createdAt: doc.data().createdAt?.toDate?.().toISOString() || null }))
   };
+});
+
+
+exports.getTempoyaIdentityDocumentUrl = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const userId = cleanString(req.data?.userId, 128, "User");
+  const snap = await db.doc("verificationRequests/" + userId).get();
+  if (!snap.exists) throw new HttpsError("not-found", "Verification request not found.");
+  const path = snap.data().storagePath;
+  if (typeof path !== "string" || !path.startsWith("identityDocuments/" + userId + "/")) {
+    throw new HttpsError("failed-precondition", "Private identity document path is invalid.");
+  }
+  const [url] = await getStorage().bucket().file(path).getSignedUrl({
+    action: "read", expires: Date.now() + 5 * 60 * 1000
+  });
+  return { url, expiresInSeconds: 300 };
 });
