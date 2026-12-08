@@ -1,9 +1,13 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { defineSecret } = require("firebase-functions/params");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const crypto = require("crypto");
 
 const db = getFirestore();
 const REGION = "asia-south1";
+const TWILIO_ACCOUNT_SID = defineSecret("TWILIO_ACCOUNT_SID");
+const TWILIO_AUTH_TOKEN = defineSecret("TWILIO_AUTH_TOKEN");
+const TWILIO_FROM_NUMBER = defineSecret("TWILIO_FROM_NUMBER");
 const tiers = new Set(["Basic", "Standard", "Premium"]);
 const durations = new Set([15, 30, 60, 120, 180]);
 
@@ -153,18 +157,142 @@ exports.sendTempoyaMessage = onCall({ region: REGION, enforceAppCheck: true }, a
   return { messageId: ref.id, sent: true };
 });
 
-exports.submitTempoyaSOS = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+
+exports.saveEmergencyContact = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const d = req.data || {};
+  const name = cleanString(d.name, 80, "Contact name");
+  const phone = cleanString(d.phone, 16, "Contact phone");
+  const relationship = cleanString(d.relationship, 60, "Relationship");
+  if (!/^\\+[1-9]\\d{7,14}$/.test(phone) || d.consentConfirmed !== true) {
+    throw new HttpsError("invalid-argument", "Confirm consent and enter a valid international phone number.");
+  }
+  await db.doc("users/" + uid).set({
+    emergencyContact: { name, phone, relationship, consentConfirmed: true, updatedAt: Timestamp.now() },
+    updatedAt: Timestamp.now()
+  }, { merge: true });
+  return { saved: true };
+});
+
+exports.submitTempoyaIdentityVerification = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const storagePath = cleanString(req.data?.storagePath, 500, "Verification document path");
+  if (!storagePath.startsWith("identity-verification/" + uid + "/") || storagePath.includes("..")) {
+    throw new HttpsError("permission-denied", "Upload the document to your private verification folder.");
+  }
+  const ref = db.doc("identityVerifications/" + uid);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (snap.exists && snap.data().status === "verified") throw new HttpsError("already-exists", "Identity is already verified.");
+    tx.set(ref, { uid, storagePath, status: "pending_review", submittedAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
+    tx.set(db.doc("users/" + uid), { verificationStatus: "pending_review", updatedAt: Timestamp.now() }, { merge: true });
+  });
+  return { submitted: true, status: "pending_review" };
+});
+
+exports.blockTempoyaUser = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const blocked = cleanString(req.data?.blockedUserId, 128, "User");
+  if (blocked === uid) throw new HttpsError("invalid-argument", "You cannot block yourself.");
+  await db.doc("blocks/" + uid + "_" + blocked).set({ by: uid, blocked, createdAt: Timestamp.now() });
+  return { blocked: true };
+});
+
+exports.reportTempoyaUser = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const reported = cleanString(req.data?.reportedUserId, 128, "Reported user");
+  const reason = cleanString(req.data?.reason, 500, "Report reason");
+  if (reported === uid) throw new HttpsError("invalid-argument", "You cannot report yourself.");
+  const ref = db.collection("reports").doc();
+  await ref.create({ by: uid, reported, reason, status: "open", createdAt: Timestamp.now() });
+  return { submitted: true, reportId: ref.id };
+});
+
+function requireAdmin(req) {
+  const uid = uidOf(req);
+  if (req.auth.token.admin !== true) throw new HttpsError("permission-denied", "Administrator access is required.");
+  return uid;
+}
+
+exports.listTempoyaAdminQueue = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const [verifications, reports, sos] = await Promise.all([
+    db.collection("identityVerifications").where("status", "==", "pending_review").limit(50).get(),
+    db.collection("reports").where("status", "==", "open").limit(50).get(),
+    db.collection("sosEvents").where("status", "==", "received").limit(50).get()
+  ]);
+  const rows = snap => snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  return { verifications: rows(verifications), reports: rows(reports), sos: rows(sos) };
+});
+
+exports.reviewTempoyaIdentity = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const adminUid = requireAdmin(req);
+  const targetUid = cleanString(req.data?.userId, 128, "User");
+  const decision = req.data?.decision;
+  if (!["verified", "rejected"].includes(decision)) throw new HttpsError("invalid-argument", "Choose verified or rejected.");
+  const ref = db.doc("identityVerifications/" + targetUid);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data().status !== "pending_review") throw new HttpsError("failed-precondition", "No pending identity review exists.");
+    tx.update(ref, { status: decision, reviewedBy: adminUid, reviewedAt: Timestamp.now(), updatedAt: Timestamp.now() });
+    tx.set(db.doc("users/" + targetUid), { verificationStatus: decision, updatedAt: Timestamp.now() }, { merge: true });
+    if (decision === "verified") {
+      const userSnap = await tx.get(db.doc("users/" + targetUid));
+      if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+      const u = userSnap.data();
+      tx.set(db.doc("publicProfiles/" + targetUid), {
+        displayName: u.displayName || "", country: u.country || "", preferredLanguage: u.preferredLanguage || "",
+        gender: u.gender || "", bio: u.bio || "", photoURL: u.photoURL || "", discoverable: true, updatedAt: Timestamp.now()
+      }, { merge: true });
+    } else {
+      tx.set(db.doc("publicProfiles/" + targetUid), { discoverable: false, updatedAt: Timestamp.now() }, { merge: true });
+    }
+  });
+  return { reviewed: true, status: decision };
+});
+
+exports.submitTempoyaSOS = onCall({ region: REGION, enforceAppCheck: true, secrets: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER] }, async req => {
   const uid = uidOf(req);
   const message = typeof req.data?.message === "string" ? req.data.message.trim().slice(0, 500) : "";
   const lat = Number(req.data?.latitude);
   const lng = Number(req.data?.longitude);
   const hasLocation = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
   const ref = db.collection("sosEvents").doc();
+  const userSnap = await db.doc("users/" + uid).get();
+  const contact = userSnap.data()?.emergencyContact;
+  let smsSent = false;
+  let delivery = "not_configured";
+  const sid = TWILIO_ACCOUNT_SID.value();
+  const token = TWILIO_AUTH_TOKEN.value();
+  const from = TWILIO_FROM_NUMBER.value();
+  if (contact?.phone && sid && token && from) {
+    const body = new URLSearchParams({
+      To: contact.phone, From: from,
+      Body: "TEMPOYA SOS: " + (userSnap.data()?.displayName || "A user") +
+        " requested emergency assistance." + (message ? " Message: " + message : "") +
+        (hasLocation ? " Location: https://maps.google.com/?q=" + lat + "," + lng : "")
+    });
+    const response = await fetch("https://api.twilio.com/2010-04-01/Accounts/" + sid + "/Messages.json", {
+      method: "POST",
+      headers: {
+        Authorization: "Basic " + Buffer.from(sid + ":" + token).toString("base64"),
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: body.toString()
+    });
+    if (!response.ok) {
+      const detail = await response.text();
+      console.error("TEMPOYA SOS SMS failed", response.status, detail.slice(0, 300));
+      delivery = "sms_failed";
+    } else {
+      smsSent = true;
+      delivery = "sms_sent";
+    }
+  }
   await ref.create({
     uid, message, location: hasLocation ? { latitude: lat, longitude: lng } : null,
-    status: "received", notificationDelivery: "not_configured",
+    status: "received", notificationDelivery: delivery, emergencyContactNotified: smsSent,
     createdAt: Timestamp.now(), source: "authenticated_app"
   });
-  console.warn("TEMPOYA SOS received; external SMS/push dispatch is not configured", ref.id);
-  return { received: true, eventId: ref.id, externalAlertSent: false };
+  return { received: true, eventId: ref.id, externalAlertSent: smsSent, notificationDelivery: delivery };
 });
