@@ -8,7 +8,8 @@
   "scripts": {
     "serve": "firebase emulators:start --only functions",
     "deploy": "firebase deploy --only functions",
-    "test:financial": "node --test test/financial-lifecycle.test.js"
+    "test:financial": "node --test test/financial-lifecycle.test.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
