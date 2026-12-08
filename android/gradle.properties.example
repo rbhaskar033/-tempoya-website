@@ -1,0 +1,2 @@
+# Copy required property to ~/.gradle/gradle.properties (do not commit secrets)
+TEMPOYA_FIREBASE_ANDROID_APP_ID=1:703187177651:android:YOUR_REAL_FIREBASE_ANDROID_APP_ID

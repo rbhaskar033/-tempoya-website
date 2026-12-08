@@ -349,3 +349,5 @@ exports.verifyRazorpayBookingPayment = onCall(
   }
 );
 
+// Register additional authenticated TEMPOYA production workflows.
+Object.assign(exports, require("./production"));
