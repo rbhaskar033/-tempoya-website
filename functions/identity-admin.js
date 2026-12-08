@@ -103,3 +103,24 @@ exports.reviewIdentityVerification = onCall(
     return { ok: true, status: decision };
   }
 );
+
+exports.getIdentityDocumentUrl = onCall(
+  { region: "asia-south1", enforceAppCheck: true },
+  async request => {
+    requireAdmin(request);
+    const targetUid = String(request.data?.uid || "");
+    const side = request.data?.side === "back" ? "backStoragePath" : "frontStoragePath";
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid)) {
+      throw new HttpsError("invalid-argument", "A valid user is required.");
+    }
+    const snap = await db.doc("identityVerification/" + targetUid).get();
+    if (!snap.exists) throw new HttpsError("not-found", "Verification submission not found.");
+    const path = snap.data()[side];
+    if (!validPrivatePath(path, targetUid)) throw new HttpsError("failed-precondition", "No private document was submitted for this side.");
+    const bucket = require("firebase-admin/storage").getStorage().bucket();
+    const [url] = await bucket.file(path).getSignedUrl({
+      action: "read", expires: Date.now() + 5 * 60 * 1000
+    });
+    return { url, expiresInSeconds: 300 };
+  }
+);
