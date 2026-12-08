@@ -26,6 +26,16 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // Identity documents are private: users may upload only their own files.
+    // Reads are denied to clients; admins receive short-lived signed links via callable function.
+    match /identityDocuments/{userId}/{fileName} {
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(image/jpeg|image/png|application/pdf)');
+      allow read, update, delete: if false;
+    }
+
     // Deny all other objects unless explicitly allowed above.
     match /{allPaths=**} {
       allow read, write: if false;
