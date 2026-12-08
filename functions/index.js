@@ -553,7 +553,6 @@ exports.createTempoyaBookingPayoutHold = onCall(
     try {
       transferResponse = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/transfers", {
         method:"POST",
-        headers:{"X-Transfer-Idempotency":transferAttemptId},
         body:JSON.stringify({transfers:[{account:linkedAccountId,amount:payoutAmount,currency:"INR",on_hold:true,
           notes:{bookingId,recipientUid,purpose:"tempoya_meeting_payout",attemptId:transferAttemptId}}]})
       });
