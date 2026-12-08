@@ -232,14 +232,14 @@ exports.reviewTempoyaIdentity = onCall({ region: REGION, enforceAppCheck: true }
   if (!["verified", "rejected"].includes(decision)) throw new HttpsError("invalid-argument", "Choose verified or rejected.");
   const ref = db.doc("identityVerifications/" + targetUid);
   await db.runTransaction(async tx => {
-    const snap = await tx.get(ref);
+    const userRef = db.doc("users/" + targetUid);
+    const [snap, userSnap] = await Promise.all([tx.get(ref), tx.get(userRef)]);
     if (!snap.exists || snap.data().status !== "pending_review") throw new HttpsError("failed-precondition", "No pending identity review exists.");
+    if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+    const u = userSnap.data();
     tx.update(ref, { status: decision, reviewedBy: adminUid, reviewedAt: Timestamp.now(), updatedAt: Timestamp.now() });
-    tx.set(db.doc("users/" + targetUid), { verificationStatus: decision, updatedAt: Timestamp.now() }, { merge: true });
+    tx.set(userRef, { verificationStatus: decision, updatedAt: Timestamp.now() }, { merge: true });
     if (decision === "verified") {
-      const userSnap = await tx.get(db.doc("users/" + targetUid));
-      if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
-      const u = userSnap.data();
       tx.set(db.doc("publicProfiles/" + targetUid), {
         displayName: u.displayName || "", country: u.country || "", preferredLanguage: u.preferredLanguage || "",
         gender: u.gender || "", bio: u.bio || "", photoURL: u.photoURL || "", discoverable: true, updatedAt: Timestamp.now()
