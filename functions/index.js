@@ -443,12 +443,15 @@ exports.createTempoyaBookingRefund = onCall(
         attemptId:refundAttemptId, requestedBy:adminUid, requestedAt:Timestamp.now()
       });
     });
+    let providerOutcomeUnknown = false;
     try {
       const refund = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/refund", {
         method:"POST",
+        headers:{"X-Refund-Idempotency":refundAttemptId},
         body:JSON.stringify({amount:payment.amount,receipt:"tempoya_" + bookingId.slice(0,24),notes:{bookingId,reason}})
       });
       if (!refund.id) {
+        providerOutcomeUnknown = true;
         await refundRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
         await financialLockRef.set({state:"refund_unknown",updatedAt:Timestamp.now()},{merge:true});
         throw new HttpsError("unavailable","Razorpay response did not include a refund ID. Reconcile in the provider dashboard before retrying.");
@@ -456,14 +459,15 @@ exports.createTempoyaBookingRefund = onCall(
       const refundStatus = String(refund.status || "pending");
       await refundRef.set({status:refundStatus,razorpayRefundId:refund.id,
         providerCreatedAt:refund.created_at || null,updatedAt:Timestamp.now()},{merge:true});
-      await financialLockRef.set({state:refundStatus === "processed" ? "refund_processed" : "refund_in_progress",
+      await financialLockRef.set({state:refundStatus === "processed" ? "refund_processed" :
+        refundStatus === "failed" ? "refund_failed" : "refund_in_progress",
         providerStatus:refundStatus,updatedAt:Timestamp.now()},{merge:true});
       await bookingRef.set({refundStatus,updatedAt:FieldValue.serverTimestamp()},{merge:true});
       await db.collection("adminAuditLogs").add({adminUid,action:"booking_refund_initiated",
         bookingId,refundId:refund.id,amount:payment.amount,currency:payment.currency,createdAt:Timestamp.now()});
       return {initiated:true,refundId:refund.id,status:refund.status || "pending",amount:payment.amount,currency:payment.currency};
     } catch (error) {
-      const definiteRejection = error instanceof HttpsError;
+      const definiteRejection = error instanceof HttpsError && !providerOutcomeUnknown;
       await refundRef.set({status:definiteRejection ? "provider_rejected" : "unknown",
         reconciliationRequired:!definiteRejection,failureCode:error.code || "unknown",updatedAt:Timestamp.now()},{merge:true});
       await financialLockRef.set({state:definiteRejection ? "refund_failed" : "refund_unknown",
@@ -559,6 +563,7 @@ exports.createTempoyaBookingPayoutHold = onCall(
     try {
       transferResponse = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/transfers", {
         method:"POST",
+        headers:{"X-Transfer-Idempotency":transferAttemptId},
         body:JSON.stringify({transfers:[{account:linkedAccountId,amount:payoutAmount,currency:"INR",on_hold:true,
           notes:{bookingId,recipientUid,purpose:"tempoya_meeting_payout",attemptId:transferAttemptId}}]})
       });
