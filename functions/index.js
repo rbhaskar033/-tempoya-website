@@ -434,7 +434,6 @@ exports.createTempoyaBookingRefund = onCall(
     try {
       const refund = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/refund", {
         method:"POST",
-        headers:{"X-Refund-Idempotency":refundAttemptId},
         body:JSON.stringify({amount:payment.amount,receipt:"tempoya_" + bookingId.slice(0,24),notes:{bookingId,reason}})
       });
       await refundRef.set({status:refund.status || "pending",razorpayRefundId:refund.id,
@@ -507,21 +506,35 @@ exports.createTempoyaBookingPayoutHold = onCall(
         !Number.isSafeInteger(payoutAmount) || payoutAmount <= 0 || payoutAmount > payment.amount) {
       throw new HttpsError("failed-precondition","A verified Razorpay Route linked account and finance-approved payoutAmount (minor INR units) must be configured by trusted staff first.");
     }
-    const existing = await payoutRef.get();
-    if (existing.exists && ["hold_created","released","settled"].includes(existing.data().status)) {
-      throw new HttpsError("already-exists","A payout transfer already exists for this booking.");
-    }
-    const transferResponse = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/transfers", {
-      method:"POST",
-      body:JSON.stringify({transfers:[{account:linkedAccountId,amount:payoutAmount,currency:"INR",on_hold:true,
-        notes:{bookingId,recipientUid,purpose:"tempoya_meeting_payout"}}]})
+    const transferAttemptId = crypto.randomUUID();
+    await db.runTransaction(async tx => {
+      const current = await tx.get(payoutRef);
+      if (current.exists && ["creating","hold_created","releasing","released","settled","unknown"].includes(current.data().status)) {
+        throw new HttpsError("already-exists","A payout transfer already exists or is being reconciled for this booking.");
+      }
+      tx.set(payoutRef,{bookingId,recipientUid,linkedAccountId,paymentId:payment.razorpayPaymentId,
+        amount:payoutAmount,currency:"INR",status:"creating",attemptId:transferAttemptId,
+        createdBy:adminUid,createdAt:Timestamp.now(),provider:"razorpay_route"},{merge:false});
     });
+    let transferResponse;
+    try {
+      transferResponse = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/transfers", {
+        method:"POST",
+        body:JSON.stringify({transfers:[{account:linkedAccountId,amount:payoutAmount,currency:"INR",on_hold:true,
+          notes:{bookingId,recipientUid,purpose:"tempoya_meeting_payout",attemptId:transferAttemptId}}]})
+      });
+    } catch (error) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw error;
+    }
     const transfer = transferResponse.items?.[0] || transferResponse.transfers?.[0] || transferResponse;
-    if (!transfer.id) throw new HttpsError("unavailable","Razorpay did not return a transfer ID; payout status needs manual reconciliation.");
-    await payoutRef.set({bookingId,recipientUid,linkedAccountId,paymentId:payment.razorpayPaymentId,
-      transferId:transfer.id,amount:payoutAmount,currency:"INR",status:"hold_created",
+    if (!transfer.id) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("unavailable","Razorpay did not return a transfer ID; payout status needs manual reconciliation.");
+    }
+    await payoutRef.set({transferId:transfer.id,status:"hold_created",
       settlementStatus:transfer.settlement_status || "on_hold",onHold:transfer.on_hold !== false,
-      createdBy:adminUid,createdAt:Timestamp.now(),provider:"razorpay_route"},{merge:false});
+      updatedAt:Timestamp.now()},{merge:true});
     await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_hold_created",
       bookingId,transferId:transfer.id,recipientUid,amount:payoutAmount,currency:"INR",createdAt:Timestamp.now()});
     return {created:true,transferId:transfer.id,status:"hold_created",onHold:transfer.on_hold !== false,amount:payoutAmount,currency:"INR"};
@@ -548,10 +561,24 @@ exports.releaseTempoyaBookingPayoutHold = onCall(
     if (refundSnap.exists && !["failed","initiation_failed"].includes(refundSnap.data().status)) {
       throw new HttpsError("failed-precondition","A refund request exists; payout release is blocked.");
     }
-    const released = await razorpayRequest("/transfers/" + encodeURIComponent(payout.transferId), {
-      method:"PATCH",body:JSON.stringify({on_hold:false})
+    await db.runTransaction(async tx => {
+      const current = await tx.get(payoutRef);
+      if (!current.exists || current.data().status !== "hold_created" || current.data().transferId !== payout.transferId) {
+        throw new HttpsError("aborted","Payout status changed; reconcile before attempting release.");
+      }
+      tx.update(payoutRef,{status:"releasing",releaseAttemptedBy:adminUid,releaseAttemptedAt:Timestamp.now()});
     });
-    await payoutRef.set({status:"released",onHold:false,settlementStatus:released.settlement_status || "pending",
+    let released;
+    try {
+      released = await razorpayRequest("/transfers/" + encodeURIComponent(payout.transferId), {
+        method:"PATCH",body:JSON.stringify({on_hold:false})
+      });
+    } catch (error) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw error;
+    }
+    await payoutRef.set({status:"released",onHold:released.on_hold === true,
+      settlementStatus:released.settlement_status || "pending",
       releasedBy:adminUid,releasedAt:Timestamp.now(),updatedAt:Timestamp.now()},{merge:true});
     await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_hold_released",
       bookingId,transferId:payout.transferId,createdAt:Timestamp.now()});
