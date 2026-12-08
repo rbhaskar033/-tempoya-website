@@ -1,6 +1,7 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 const crypto = require("crypto");
 
 const db = getFirestore();
@@ -251,6 +252,26 @@ exports.reviewTempoyaIdentity = onCall({ region: REGION, enforceAppCheck: true }
   return { reviewed: true, status: decision };
 });
 
+
+exports.registerTempoyaPushToken = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const token = cleanString(req.data?.token, 4096, "Push token");
+  const platform = req.data?.platform;
+  if (!["android", "ios", "web"].includes(platform)) throw new HttpsError("invalid-argument", "Unsupported push platform.");
+  const tokenId = crypto.createHash("sha256").update(token).digest("hex");
+  await db.doc("users/" + uid + "/pushTokens/" + tokenId).set({
+    token, platform, enabled: true, updatedAt: Timestamp.now()
+  }, { merge: true });
+  return { registered: true };
+});
+
+exports.subscribeTempoyaAdminSOS = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const token = cleanString(req.data?.token, 4096, "Push token");
+  await getMessaging().subscribeToTopic([token], "tempoya-sos-admin");
+  return { subscribed: true };
+});
+
 exports.submitTempoyaSOS = onCall({ region: REGION, enforceAppCheck: true, secrets: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER] }, async req => {
   const uid = uidOf(req);
   const message = typeof req.data?.message === "string" ? req.data.message.trim().slice(0, 500) : "";
@@ -289,10 +310,27 @@ exports.submitTempoyaSOS = onCall({ region: REGION, enforceAppCheck: true, secre
       delivery = "sms_sent";
     }
   }
+  let pushSent = false;
+  try {
+    await getMessaging().send({
+      topic: "tempoya-sos-admin",
+      notification: { title: "TEMPOYA SOS alert", body: "A user requested emergency assistance." },
+      data: {
+        eventId: ref.id, uid,
+        message: message.slice(0, 500),
+        latitude: hasLocation ? String(lat) : "",
+        longitude: hasLocation ? String(lng) : ""
+      },
+      android: { priority: "high" }
+    });
+    pushSent = true;
+  } catch (error) {
+    console.error("TEMPOYA SOS admin push failed", error.message);
+  }
   await ref.create({
     uid, message, location: hasLocation ? { latitude: lat, longitude: lng } : null,
     status: "received", notificationDelivery: delivery, emergencyContactNotified: smsSent,
-    createdAt: Timestamp.now(), source: "authenticated_app"
+    adminPushSent: pushSent, createdAt: Timestamp.now(), source: "authenticated_app"
   });
-  return { received: true, eventId: ref.id, externalAlertSent: smsSent, notificationDelivery: delivery };
+  return { received: true, eventId: ref.id, externalAlertSent: smsSent || pushSent, smsSent, pushSent, notificationDelivery: delivery };
 });
