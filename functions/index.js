@@ -3,6 +3,7 @@ const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const crypto = require("crypto");
+const { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased } = require("./financial-lifecycle");
 
 initializeApp();
 const db = getFirestore();
@@ -426,14 +427,9 @@ exports.createTempoyaBookingRefund = onCall(
       const [existing,payout,lock] = await Promise.all([
         tx.get(refundRef),tx.get(payoutRef),tx.get(financialLockRef)
       ]);
-      if (existing.exists && !["failed","provider_rejected"].includes(existing.data().status)) {
-        throw new HttpsError("already-exists","A refund is already pending, processed or requires reconciliation.");
-      }
-      if (payout.exists && !["failed","reversed"].includes(payout.data().status)) {
-        throw new HttpsError("failed-precondition","A payout transfer exists or is being reconciled. Reverse/reconcile it before refunding.");
-      }
-      if (lock.exists && !["refund_failed"].includes(lock.data().state)) {
-        throw new HttpsError("failed-precondition","Another financial operation is active or requires reconciliation.");
+      if (!canStartRefund({refund:existing.exists ? existing.data() : null,
+        payout:payout.exists ? payout.data() : null,lock:lock.exists ? lock.data() : null})) {
+        throw new HttpsError("failed-precondition","A refund or payout already exists, is pending, or requires provider reconciliation.");
       }
       tx.set(financialLockRef,{bookingId,state:"refund_in_progress",attemptId:refundAttemptId,
         updatedAt:Timestamp.now(),updatedBy:adminUid},{merge:true});
@@ -518,8 +514,7 @@ exports.createTempoyaBookingPayoutHold = onCall(
     if (!bookingSnap.exists || !paymentSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found","Booking, payment or meeting session not found.");
     const booking = bookingSnap.data(), payment = paymentSnap.data(), session = sessionSnap.data();
     if (payment.status !== "paid" || !payment.razorpayPaymentId) throw new HttpsError("failed-precondition","A captured booking payment is required.");
-    if (session.status !== "completed" || !Array.isArray(session.members) ||
-        !session.members.every(memberId => session.completionConfirmations?.[memberId] === true)) {
+    if (!isMeetingFullyConfirmed(session)) {
       throw new HttpsError("failed-precondition","Both participants must confirm meeting completion before payout.");
     }
     if (payment.currency !== "INR") throw new HttpsError("failed-precondition","Razorpay Route transfers are currently configured here for INR only.");
@@ -536,22 +531,17 @@ exports.createTempoyaBookingPayoutHold = onCall(
     const payoutAmount = Number(booking.payoutAmount);
     if (recipient.razorpayLinkedAccountStatus !== "activated" ||
         typeof linkedAccountId !== "string" || !/^acc_[A-Za-z0-9]+$/.test(linkedAccountId) ||
-        !Number.isSafeInteger(payoutAmount) || payoutAmount <= 0 || payoutAmount > payment.amount) {
-      throw new HttpsError("failed-precondition","A verified Razorpay Route linked account and finance-approved payoutAmount (minor INR units) must be configured by trusted staff first.");
+        !Number.isSafeInteger(payoutAmount) || payoutAmount < 10000 || payoutAmount > payment.amount) {
+      throw new HttpsError("failed-precondition","A verified Razorpay Route linked account and finance-approved payoutAmount (minimum INR 100, in minor units) must be configured by trusted staff first.");
     }
     const transferAttemptId = crypto.randomUUID();
     await db.runTransaction(async tx => {
       const [current,refund,lock] = await Promise.all([
         tx.get(payoutRef),tx.get(refundRef),tx.get(financialLockRef)
       ]);
-      if (current.exists && ["creating","hold_created","releasing","released","settled","unknown"].includes(current.data().status)) {
-        throw new HttpsError("already-exists","A payout transfer already exists or is being reconciled for this booking.");
-      }
-      if (refund.exists && !["failed","provider_rejected"].includes(refund.data().status)) {
-        throw new HttpsError("failed-precondition","A refund is pending, processed or requires reconciliation.");
-      }
-      if (lock.exists && lock.data().state !== "refund_failed") {
-        throw new HttpsError("failed-precondition","Another financial operation is active or requires reconciliation.");
+      if (!canStartPayout({payout:current.exists ? current.data() : null,
+        refund:refund.exists ? refund.data() : null,lock:lock.exists ? lock.data() : null})) {
+        throw new HttpsError("failed-precondition","A refund or payout already exists, is pending, or requires provider reconciliation.");
       }
       tx.set(financialLockRef,{bookingId,state:"payout_in_progress",attemptId:transferAttemptId,
         updatedAt:Timestamp.now(),updatedBy:adminUid},{merge:true});
@@ -578,7 +568,7 @@ exports.createTempoyaBookingPayoutHold = onCall(
       await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
       throw new HttpsError("unavailable","Razorpay did not return a transfer ID; payout status needs manual reconciliation.");
     }
-    if (transfer.on_hold !== true || transfer.settlement_status !== "on_hold") {
+    if (!isTransferHeld(transfer)) {
       await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,
         providerSettlementStatus:transfer.settlement_status || null,providerOnHold:transfer.on_hold ?? null,
         updatedAt:Timestamp.now()},{merge:true});
@@ -608,7 +598,7 @@ exports.releaseTempoyaBookingPayoutHold = onCall(
     if (!bookingSnap.exists || !payoutSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found","Booking, payout or meeting session not found.");
     const payout = payoutSnap.data(), session = sessionSnap.data();
     if (payout.status !== "hold_created" || !payout.transferId) throw new HttpsError("failed-precondition","Only a payout transfer currently on hold can be released.");
-    if (session.status !== "completed" || !session.members?.every(memberId => session.completionConfirmations?.[memberId] === true)) {
+    if (!isMeetingFullyConfirmed(session)) {
       throw new HttpsError("failed-precondition","Both participants must have confirmed meeting completion.");
     }
     if (refundSnap.exists && !["failed","initiation_failed"].includes(refundSnap.data().status)) {
@@ -634,7 +624,7 @@ exports.releaseTempoyaBookingPayoutHold = onCall(
       await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
       throw error;
     }
-    if (released.on_hold !== false) {
+    if (!isTransferReleased(released)) {
       await payoutRef.set({status:"unknown",reconciliationRequired:true,
         providerSettlementStatus:released.settlement_status || null,updatedAt:Timestamp.now()},{merge:true});
       await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
