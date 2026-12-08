@@ -141,3 +141,115 @@ exports.submitTempoyaSOS = onCall({ region: REGION, enforceAppCheck: true }, asy
   console.warn("TEMPOYA SOS received; external SMS/push dispatch is not configured", ref.id);
   return { received: true, eventId: ref.id, externalAlertSent: false };
 });
+
+
+// -----------------------------------------------------------------------------
+// Meeting timer: server-authoritative start/end times and two-party completion.
+// This does not collect, release, or refund money.
+// -----------------------------------------------------------------------------
+exports.startTempoyaMeetingTimer = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const bookingRef = db.doc("bookings/" + bookingId);
+  const sessionRef = db.doc("meetingSessions/" + bookingId);
+  let result;
+  await db.runTransaction(async tx => {
+    const [bookingSnap, sessionSnap] = await Promise.all([tx.get(bookingRef), tx.get(sessionRef)]);
+    if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+    const booking = bookingSnap.data();
+    if (!Array.isArray(booking.members) || booking.members.length !== 2 || !booking.members.includes(uid)) {
+      throw new HttpsError("permission-denied", "Only booking participants can start the meeting timer.");
+    }
+    const blockSnaps = await Promise.all(blockRefs(booking.members[0], booking.members[1]).map(ref => tx.get(ref)));
+    if (blockSnaps.some(snap => snap.exists)) throw new HttpsError("permission-denied", "This meeting is unavailable.");
+    if (booking.status !== "accepted") throw new HttpsError("failed-precondition", "Both participants must accept the booking first.");
+    if (![15, 30, 60, 120, 180].includes(Number(booking.durationMinutes))) {
+      throw new HttpsError("failed-precondition", "The booking duration is invalid.");
+    }
+    if (sessionSnap.exists) {
+      const existing = sessionSnap.data();
+      if (existing.status === "active") {
+        result = { started: true, alreadyStarted: true, startedAt: existing.startedAt.toDate().toISOString(),
+          endsAt: existing.endsAt.toDate().toISOString(), durationMinutes: existing.durationMinutes };
+        return;
+      }
+      throw new HttpsError("failed-precondition", "The meeting timer has already ended and cannot be restarted.");
+    }
+    const now = Timestamp.now();
+    const durationMinutes = Number(booking.durationMinutes);
+    const endsAt = Timestamp.fromMillis(now.toMillis() + durationMinutes * 60 * 1000);
+    tx.create(sessionRef, {
+      bookingId, members: booking.members, durationMinutes, status: "active",
+      startedBy: uid, startedAt: now, endsAt,
+      completionConfirmations: {}, createdAt: now, updatedAt: now
+    });
+    tx.update(bookingRef, { meetingStatus: "active", meetingStartedAt: now, meetingEndsAt: endsAt, updatedAt: now });
+    result = { started: true, alreadyStarted: false, startedAt: now.toDate().toISOString(),
+      endsAt: endsAt.toDate().toISOString(), durationMinutes };
+  });
+  return result;
+});
+
+exports.getTempoyaMeetingTimer = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const sessionRef = db.doc("meetingSessions/" + bookingId);
+  let result;
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(sessionRef);
+    if (!snap.exists) throw new HttpsError("not-found", "Meeting timer has not been started.");
+    const session = snap.data();
+    if (!Array.isArray(session.members) || !session.members.includes(uid)) {
+      throw new HttpsError("permission-denied", "Only meeting participants can view this timer.");
+    }
+    const now = Timestamp.now();
+    let status = session.status;
+    if (status === "active" && session.endsAt.toMillis() <= now.toMillis()) {
+      status = "expired";
+      tx.update(sessionRef, { status, expiredAt: now, updatedAt: now });
+      tx.update(db.doc("bookings/" + bookingId), { meetingStatus: "expired", updatedAt: now });
+    }
+    result = {
+      bookingId, status, durationMinutes: session.durationMinutes,
+      startedAt: session.startedAt.toDate().toISOString(),
+      endsAt: session.endsAt.toDate().toISOString(),
+      remainingSeconds: status === "active" ? Math.max(0, Math.floor((session.endsAt.toMillis() - now.toMillis()) / 1000)) : 0,
+      completionConfirmations: Object.keys(session.completionConfirmations || {}).filter(id => session.completionConfirmations[id] === true).length
+    };
+  });
+  return result;
+});
+
+exports.confirmTempoyaMeetingCompletion = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const bookingRef = db.doc("bookings/" + bookingId);
+  const sessionRef = db.doc("meetingSessions/" + bookingId);
+  let result;
+  await db.runTransaction(async tx => {
+    const [bookingSnap, sessionSnap] = await Promise.all([tx.get(bookingRef), tx.get(sessionRef)]);
+    if (!bookingSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found", "Meeting session not found.");
+    const booking = bookingSnap.data();
+    const session = sessionSnap.data();
+    if (!Array.isArray(session.members) || !session.members.includes(uid) ||
+        !Array.isArray(booking.members) || !booking.members.includes(uid)) {
+      throw new HttpsError("permission-denied", "Only meeting participants can confirm completion.");
+    }
+    const blockSnaps = await Promise.all(blockRefs(session.members[0], session.members[1]).map(ref => tx.get(ref)));
+    if (blockSnaps.some(snap => snap.exists)) throw new HttpsError("permission-denied", "This meeting is unavailable.");
+    if (!["active", "expired", "completion_pending"].includes(session.status)) {
+      throw new HttpsError("failed-precondition", "This meeting cannot be completed in its current state.");
+    }
+    const confirmations = { ...(session.completionConfirmations || {}), [uid]: true };
+    const bothConfirmed = session.members.every(memberId => confirmations[memberId] === true);
+    const now = Timestamp.now();
+    const status = bothConfirmed ? "completed" : "completion_pending";
+    tx.update(sessionRef, { completionConfirmations: confirmations, status, updatedAt: now,
+      ...(bothConfirmed ? { completedAt: now } : {}) });
+    tx.update(bookingRef, { meetingStatus: status, updatedAt: now,
+      ...(bothConfirmed ? { meetingCompletedAt: now } : {}) });
+    result = { confirmed: true, status, bothParticipantsConfirmed: bothConfirmed,
+      fundsReleased: false };
+  });
+  return result;
+});
