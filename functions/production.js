@@ -59,7 +59,8 @@ exports.saveTempoyaProfile = onCall({ region: REGION, enforceAppCheck: true }, a
   const photoURL = typeof d.photoURL === "string" ? d.photoURL.slice(0, 2048) : "";
   const discoverable = d.discoverable === true;
   const now = FieldValue.serverTimestamp();
-  const privateData = { displayName, age, country, preferredLanguage, gender, bio, photoURL, updatedAt: now };
+  const privateData = { displayName, age, country, preferredLanguage, gender, bio, photoURL,
+    discoverablePreference: discoverable, updatedAt: now };
   await db.runTransaction(async tx => {
     const ref = db.doc("users/" + uid);
     const old = await tx.get(ref);
@@ -337,7 +338,7 @@ exports.reviewTempoyaIdentityVerification = onCall({ region: REGION, enforceAppC
     tx.set(db.doc("users/" + userId), { verificationStatus: verified ? "verified" : "rejected", updatedAt: now }, { merge: true });
     tx.set(db.doc("publicProfiles/" + userId), {
       identityVerified: verified,
-      discoverable: verified && profileSnap.exists && profileSnap.data().discoverable === true,
+      discoverable: verified && userSnap.data().discoverablePreference === true,
       updatedAt: now
     }, { merge: true });
     tx.create(db.collection("adminAuditLogs").doc(), { adminUid, action: "identity_verification_" + decision,
