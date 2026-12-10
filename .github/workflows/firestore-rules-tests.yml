@@ -1,21 +1,23 @@
-name: TEMPOYA Firestore Rules Tests
+name: TEMPOYA Firestore and Storage Rules Tests
 on:
   pull_request:
   push:
-    branches: [main, fix/booking-security-followup]
+    branches: [main, fix/booking-security-followup, tempoya/meeting-refund-payout-20261208]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  firestore-rules:
+  firebase-rules:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
-      - run: npx firebase emulators:exec --only firestore --project demo-tempoya-rules "npm run test:rules"
+      - name: Install test dependencies
+        run: npm install
+      - name: Run Firestore and Storage emulator security tests
+        run: npx firebase emulators:exec --only firestore,storage --project demo-tempoya-rules "npm run test:rules && npm run test:storage"
 
   financial-lifecycle:
     runs-on: ubuntu-latest
