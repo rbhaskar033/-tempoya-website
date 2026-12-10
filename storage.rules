@@ -12,16 +12,14 @@ service firebase.storage {
 
     function isMatchMember(matchId) {
       let matchPath = /databases/(default)/documents/matches/$(matchId);
-      let matchData = firestore.get(matchPath).data;
       return signedIn()
         && firestore.exists(matchPath)
-        && request.auth.uid in matchData.members
-        && matchData.members.size() == 2
-        && !firestore.exists(/databases/(default)/documents/blocks/$(matchData.members[0] + '_' + matchData.members[1]))
-        && !firestore.exists(/databases/(default)/documents/blocks/$(matchData.members[1] + '_' + matchData.members[0]));
+        && request.auth.uid in firestore.get(matchPath).data.members
+        && firestore.get(matchPath).data.members.size() == 2
+        && !firestore.exists(/databases/(default)/documents/blocks/$(firestore.get(matchPath).data.members[0] + '_' + firestore.get(matchPath).data.members[1]))
+        && !firestore.exists(/databases/(default)/documents/blocks/$(firestore.get(matchPath).data.members[1] + '_' + firestore.get(matchPath).data.members[0]));
     }
 
-    // Profile photos are public only while the owner is verified and discoverable.
     match /profilePhotos/{userId}/{fileName} {
       allow read: if signedIn() && (request.auth.uid == userId || isVerifiedDiscoverable(userId));
       allow create: if signedIn()
@@ -38,21 +36,17 @@ service firebase.storage {
       allow delete: if signedIn() && request.auth.uid == userId;
     }
 
-    // Identity documents are private and immutable. Admin access is provided
-    // only through a short-lived signed URL issued by the trusted backend.
     match /identityDocuments/{userId}/{fileName} {
       allow read: if signedIn() && request.auth.uid == userId;
       allow create: if signedIn()
         && request.auth.uid == userId
-        && fileName.matches('^[A-Za-z0-9_-]{1,80}\\\\.(pdf|jpg|jpeg|png|webp)$')
+        && fileName.matches('^[A-Za-z0-9_-]{1,80}\\.(pdf|jpg|jpeg|png|webp)$')
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp))');
       allow update, delete: if false;
     }
 
-    // Chat photos can be read only by current members of an unblocked match.
-    // Files are immutable and each sender can upload only into their own folder.
     match /chatPhotos/{matchId}/{userId}/{fileName} {
       allow read: if isMatchMember(matchId);
       allow create: if isMatchMember(matchId)
