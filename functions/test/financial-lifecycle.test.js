@@ -46,7 +46,8 @@ test("provider transfer must confirm hold and release states explicitly", () => 
   assert.equal(isTransferHeld({on_hold:true,settlement_status:"on_hold"}), true);
   assert.equal(isTransferHeld({on_hold:true,settlement_status:"pending"}), false);
   assert.equal(isTransferHeld({on_hold:false,settlement_status:"on_hold"}), false);
-  assert.equal(isTransferReleased({on_hold:false}), true);
+  assert.equal(isTransferReleased({on_hold:false,settlement_status:"pending"}), true);
+  assert.equal(isTransferReleased({on_hold:false,settlement_status:"unknown"}), false);
   assert.equal(isTransferReleased({on_hold:true}), false);
 });
 
