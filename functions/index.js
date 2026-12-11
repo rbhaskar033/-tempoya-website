@@ -3,7 +3,7 @@ const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const crypto = require("crypto");
-const { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased } = require("./financial-lifecycle");
+const { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased, classifyTransfer } = require("./financial-lifecycle");
 
 initializeApp();
 const db = getFirestore();
@@ -583,6 +583,77 @@ exports.createTempoyaBookingPayoutHold = onCall(
   }
 );
 
+
+exports.refreshTempoyaBookingPayout = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const lockRef = db.doc("bookingFinancialLocks/" + bookingId);
+    const [bookingSnap,payoutSnap] = await Promise.all([bookingRef.get(),payoutRef.get()]);
+    if (!bookingSnap.exists || !payoutSnap.exists) throw new HttpsError("not-found","Booking or payout record not found.");
+    const booking = bookingSnap.data(), payout = payoutSnap.data();
+    if (!payout.paymentId || !payout.attemptId) throw new HttpsError("failed-precondition","Payout lacks its original payment or attempt reference.");
+    let transfer = null;
+    if (payout.transferId) {
+      transfer = await razorpayRequest("/transfers/" + encodeURIComponent(payout.transferId));
+    } else {
+      const collection = await razorpayRequest("/payments/" + encodeURIComponent(payout.paymentId) + "/transfers");
+      const candidates = (collection.items || []).filter(item =>
+        item.notes?.bookingId === bookingId && item.notes?.attemptId === payout.attemptId);
+      if (candidates.length > 1) {
+        await payoutRef.set({status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+        await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+        throw new HttpsError("failed-precondition","Multiple provider transfers match this attempt. Manual reconciliation is required.");
+      }
+      transfer = candidates[0] || null;
+    }
+    if (!transfer) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      return {bookingId,reconciled:false,status:"unknown",message:"No matching provider transfer found. No duplicate transfer was created."};
+    }
+    const expectedRecipient = payout.linkedAccountId;
+    if (transfer.source !== payout.paymentId || transfer.recipient !== expectedRecipient ||
+        transfer.amount !== payout.amount || transfer.currency !== payout.currency ||
+        transfer.notes?.bookingId !== bookingId || transfer.notes?.attemptId !== payout.attemptId) {
+      await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("failed-precondition","Provider transfer details do not match the stored payout. Manual review is required.");
+    }
+    const state = classifyTransfer(transfer);
+    if (state === "unknown") {
+      await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,
+        providerOnHold:transfer.on_hold ?? null,providerSettlementStatus:transfer.settlement_status || null,
+        providerTransferStatus:transfer.status || null,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      return {bookingId,transferId:transfer.id,reconciled:false,status:"unknown"};
+    }
+    const nextLock = state === "hold_created" ? "payout_hold_created" :
+      state === "released" ? "payout_released" :
+      state === "failed" ? "payout_failed" : "payout_reversed";
+    await db.runTransaction(async tx => {
+      const current = await tx.get(payoutRef);
+      const lock = await tx.get(lockRef);
+      if (!current.exists || current.data().attemptId !== payout.attemptId ||
+          (lock.exists && lock.data().attemptId && lock.data().attemptId !== payout.attemptId)) {
+        throw new HttpsError("aborted","Payout attempt changed during reconciliation.");
+      }
+      tx.set(payoutRef,{transferId:transfer.id,status:state,onHold:transfer.on_hold,
+        settlementStatus:transfer.settlement_status,providerTransferStatus:transfer.status,
+        reconciliationRequired:false,lastReconciliationAt:Timestamp.now(),updatedAt:Timestamp.now()},{merge:true});
+      tx.set(lockRef,{bookingId,state:nextLock,reconciliationRequired:false,updatedAt:Timestamp.now()},{merge:true});
+    });
+    await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_reconciled",
+      bookingId,transferId:transfer.id,status:state,createdAt:Timestamp.now()});
+    return {bookingId,transferId:transfer.id,reconciled:true,status:state,onHold:transfer.on_hold,
+      settlementStatus:transfer.settlement_status,providerTransferStatus:transfer.status};
+  }
+);
+
 exports.releaseTempoyaBookingPayoutHold = onCall(
   { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
   async request => {
@@ -591,6 +662,7 @@ exports.releaseTempoyaBookingPayoutHold = onCall(
     if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
     const bookingRef = db.doc("bookings/" + bookingId);
     const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const financialLockRef = db.doc("bookingFinancialLocks/" + bookingId);
     const [bookingSnap,payoutSnap,sessionSnap,refundSnap] = await Promise.all([
       bookingRef.get(),payoutRef.get(),db.doc("meetingSessions/" + bookingId).get(),db.doc("bookingRefunds/" + bookingId).get()
     ]);
