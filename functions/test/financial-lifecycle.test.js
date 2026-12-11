@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased
+  canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased, classifyTransfer
 } = require("../financial-lifecycle");
 
 test("refund cannot start while another refund is pending or unknown", () => {
@@ -48,4 +48,14 @@ test("provider transfer must confirm hold and release states explicitly", () => 
   assert.equal(isTransferHeld({on_hold:false,settlement_status:"on_hold"}), false);
   assert.equal(isTransferReleased({on_hold:false}), true);
   assert.equal(isTransferReleased({on_hold:true}), false);
+});
+
+test("provider transfer reconciliation accepts only explicit terminal hold/release states", () => {
+  assert.equal(classifyTransfer({id:"trf_1",status:"pending",on_hold:true,settlement_status:"on_hold"}), "hold_created");
+  assert.equal(classifyTransfer({id:"trf_1",status:"processed",on_hold:false,settlement_status:"pending"}), "released");
+  assert.equal(classifyTransfer({id:"trf_1",status:"processed",on_hold:false,settlement_status:"settled"}), "released");
+  assert.equal(classifyTransfer({id:"trf_1",status:"failed",on_hold:false,settlement_status:"pending"}), "failed");
+  assert.equal(classifyTransfer({id:"trf_1",status:"reversed",on_hold:false,settlement_status:"pending"}), "reversed");
+  assert.equal(classifyTransfer({id:"trf_1",status:"pending",on_hold:true,settlement_status:"pending"}), "unknown");
+  assert.equal(classifyTransfer(null), "unknown");
 });
