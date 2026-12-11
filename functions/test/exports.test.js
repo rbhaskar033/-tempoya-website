@@ -4,8 +4,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 
-const entrypoint = readFileSync("functions/index.js", "utf8");
-const production = readFileSync("functions/production.js", "utf8");
+const entrypoint = readFileSync("index.js", "utf8");
+const production = readFileSync("production.js", "utf8");
 
 const expected = [
   "diagnoseFraudDefense",
