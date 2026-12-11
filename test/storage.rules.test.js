@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { before, after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
-import { ref, uploadString, getBytes, deleteObject } from "firebase/storage";
+import { ref, uploadString, getBytes, deleteObject, updateMetadata } from "firebase/storage";
 import { doc, setDoc } from "firebase/firestore";
 
-const projectId = "demo-tempoya-storage";
+const projectId = "demo-tempoya-rules";
 let env;
 const payload = "TEMPOYA storage rules test payload";
 
@@ -74,7 +74,7 @@ test("identity document is private and immutable", async () => {
   await assertSucceeds(getBytes(identity));
   const other = env.authenticatedContext("bob").storage();
   await assertFails(getBytes(ref(other, path)));
-  await assertFails(uploadString(identity, "replacement", "raw", { contentType: "application/pdf" }));
+  await assertFails(updateMetadata(identity, { contentType: "application/octet-stream" }));
   await assertFails(deleteObject(identity));
 });
 
