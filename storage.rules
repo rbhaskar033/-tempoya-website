@@ -1,66 +1,62 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Each signed-in user may upload/read only their own profile photo.
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedDiscoverable(userId) {
+      return firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.identityVerified == true
+        && firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.discoverable == true;
+    }
+
+    function isMatchMember(matchId) {
+      let matchPath = /databases/(default)/documents/matches/$(matchId);
+      return signedIn()
+        && firestore.exists(matchPath)
+        && request.auth.uid in firestore.get(matchPath).data.members
+        && firestore.get(matchPath).data.members.size() == 2
+        && !firestore.exists(/databases/(default)/documents/blocks/$(firestore.get(matchPath).data.members[0] + '_' + firestore.get(matchPath).data.members[1]))
+        && !firestore.exists(/databases/(default)/documents/blocks/$(firestore.get(matchPath).data.members[1] + '_' + firestore.get(matchPath).data.members[0]));
+    }
+
     match /profilePhotos/{userId}/{fileName} {
-      allow read: if request.auth != null && (request.auth.uid == userId || (firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.discoverable == true));
-      allow create, update: if request.auth != null
+      allow read: if signedIn() && (request.auth.uid == userId || isVerifiedDiscoverable(userId));
+      allow create: if signedIn()
         && request.auth.uid == userId
+        && request.resource.size > 0
         && request.resource.size <= 2 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
-      allow delete: if request.auth != null && request.auth.uid == userId;
-    }
-
-    // Identity documents are private and immutable after upload. The owner can
-    // upload/read their own document; administrators receive short-lived signed
-    // URLs only after a server-side custom-claim check.
-    match /identityDocuments/{userId}/{fileName} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow create: if request.auth != null
+      allow update: if signedIn()
         && request.auth.uid == userId
-        && fileName.matches('^[A-Za-z0-9_-]{1,80}\\.(pdf|jpg|jpeg|png|webp)
-    // Files are immutable; each sender can create files only in their own folder.
-    match /chatPhotos/{matchId}/{userId}/{fileName} {
-      function isMatchMember() {
-        return request.auth != null
-          && request.auth.uid in firestore.get(/databases/(default)/documents/matches/$(matchId)).data.members;
-      }
-      allow read: if isMatchMember();
-      allow create: if isMatchMember()
-        && request.auth.uid == userId
-        && request.resource.size <= 5 * 1024 * 1024
+        && resource.size <= 2 * 1024 * 1024
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
-      allow update, delete: if false;
+      allow delete: if signedIn() && request.auth.uid == userId;
     }
 
-    // Deny all other objects unless explicitly allowed above.
-    match /{allPaths=**} {
-      allow read, write: if false;
-    }
-  }
-})
+    match /identityDocuments/{userId}/{fileName} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && fileName.matches('^[A-Za-z0-9_-]{1,80}\\.(pdf|jpg|jpeg|png|webp)$')
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp))');
       allow update, delete: if false;
     }
 
-    // Chat photos: only signed-in members of the mutual match can read them.
-    // Files are immutable; each sender can create files only in their own folder.
     match /chatPhotos/{matchId}/{userId}/{fileName} {
-      function isMatchMember() {
-        return request.auth != null
-          && request.auth.uid in firestore.get(/databases/(default)/documents/matches/$(matchId)).data.members;
-      }
-      allow read: if isMatchMember();
-      allow create: if isMatchMember()
+      allow read: if isMatchMember(matchId);
+      allow create: if isMatchMember(matchId)
         && request.auth.uid == userId
+        && request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
       allow update, delete: if false;
     }
 
-    // Deny all other objects unless explicitly allowed above.
     match /{allPaths=**} {
       allow read, write: if false;
     }

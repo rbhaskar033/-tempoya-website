@@ -3,6 +3,7 @@ const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const crypto = require("crypto");
+const { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased, classifyTransfer } = require("./financial-lifecycle");
 
 initializeApp();
 const db = getFirestore();
@@ -346,6 +347,366 @@ exports.verifyRazorpayBookingPayment = onCall(
         paymentAmount:fp.amount,paymentTier:fp.tier,paidAt:Timestamp.now(),updatedAt:FieldValue.serverTimestamp()},{merge:true});
     });
     return {paid:true,alreadyPaid:false};
+  }
+);
+
+
+// -----------------------------------------------------------------------------
+// Booking completion, refunds and Razorpay Route settlement controls.
+// Route is a regulated marketplace feature, not an escrow account. The payout
+// amount and linked-account mapping must be provisioned by trusted finance/admin
+// operations; this code never guesses a commission or recipient bank account.
+// -----------------------------------------------------------------------------
+function requireTempoyaFinanceAdmin(request) {
+  const uid = requireAuth(request);
+  const claims = request.auth?.token || {};
+  if (claims.admin !== true && claims.role !== "admin") {
+    throw new HttpsError("permission-denied", "Finance administrator access is required.");
+  }
+  return uid;
+}
+
+exports.getTempoyaBookingFinancialStatus = onCall(
+  { region:"asia-south1", invoker:"public", enforceAppCheck:true },
+  async request => {
+    const uid = requireAuth(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const [bookingSnap, sessionSnap, paymentSnap, refundSnap, payoutSnap] = await Promise.all([
+      bookingRef.get(), db.doc("meetingSessions/" + bookingId).get(),
+      db.doc("bookingPayments/" + bookingId).get(), db.doc("bookingRefunds/" + bookingId).get(),
+      db.doc("bookingPayouts/" + bookingId).get()
+    ]);
+    if (!bookingSnap.exists) throw new HttpsError("not-found","Booking not found.");
+    const booking = bookingSnap.data();
+    if (!Array.isArray(booking.members) || !booking.members.includes(uid)) {
+      throw new HttpsError("permission-denied","Only booking participants can view its financial status.");
+    }
+    const session = sessionSnap.exists ? sessionSnap.data() : {};
+    const payment = paymentSnap.exists ? paymentSnap.data() : {};
+    const refund = refundSnap.exists ? refundSnap.data() : {};
+    const payout = payoutSnap.exists ? payoutSnap.data() : {};
+    return {
+      bookingId,
+      meetingStatus: session.status || booking.meetingStatus || "not_started",
+      completionConfirmations: Object.keys(session.completionConfirmations || {}).filter(id => session.completionConfirmations[id] === true).length,
+      paymentStatus: payment.status || "not_paid",
+      currency: payment.currency || null,
+      amount: payment.amount ?? null,
+      refundStatus: refund.status || "none",
+      refundAmount: refund.amount ?? null,
+      payoutStatus: payout.status || "not_configured",
+      payoutCurrency: payout.currency || null
+    };
+  }
+);
+
+exports.createTempoyaBookingRefund = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    const reason = String(request.data?.reason || "").trim().slice(0,300);
+    if (!bookingId || bookingId.length > 150 || !reason) {
+      throw new HttpsError("invalid-argument","Booking ID and refund reason are required.");
+    }
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const paymentRef = db.doc("bookingPayments/" + bookingId);
+    const refundRef = db.doc("bookingRefunds/" + bookingId);
+    const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const financialLockRef = db.doc("bookingFinancialLocks/" + bookingId);
+    const [bookingSnap,paymentSnap] = await Promise.all([bookingRef.get(),paymentRef.get()]);
+    if (!bookingSnap.exists || !paymentSnap.exists) throw new HttpsError("not-found","Booking or payment record not found.");
+    const booking = bookingSnap.data(), payment = paymentSnap.data();
+    if (payment.status !== "paid" || !payment.razorpayPaymentId || !Number.isInteger(payment.amount) || payment.amount <= 0) {
+      throw new HttpsError("failed-precondition","Only a confirmed captured booking payment can be refunded.");
+    }
+    const refundAttemptId = crypto.randomUUID();
+    await db.runTransaction(async tx => {
+      const [existing,payout,lock] = await Promise.all([
+        tx.get(refundRef),tx.get(payoutRef),tx.get(financialLockRef)
+      ]);
+      if (!canStartRefund({refund:existing.exists ? existing.data() : null,
+        payout:payout.exists ? payout.data() : null,lock:lock.exists ? lock.data() : null})) {
+        throw new HttpsError("failed-precondition","A refund or payout already exists, is pending, or requires provider reconciliation.");
+      }
+      tx.set(financialLockRef,{bookingId,state:"refund_in_progress",attemptId:refundAttemptId,
+        updatedAt:Timestamp.now(),updatedBy:adminUid},{merge:true});
+      tx.set(refundRef,{
+        bookingId, paymentId:payment.razorpayPaymentId, amount:payment.amount,
+        currency:payment.currency, reason, status:"initiating", provider:"razorpay",
+        attemptId:refundAttemptId, requestedBy:adminUid, requestedAt:Timestamp.now()
+      });
+    });
+    let providerOutcomeUnknown = false;
+    try {
+      const refund = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/refund", {
+        method:"POST",
+                body:JSON.stringify({amount:payment.amount,receipt:"tempoya_" + bookingId.slice(0,24),notes:{bookingId,reason}})
+      });
+      if (!refund.id) {
+        providerOutcomeUnknown = true;
+        await refundRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+        await financialLockRef.set({state:"refund_unknown",updatedAt:Timestamp.now()},{merge:true});
+        throw new HttpsError("unavailable","Razorpay response did not include a refund ID. Reconcile in the provider dashboard before retrying.");
+      }
+      const refundStatus = String(refund.status || "pending");
+      await refundRef.set({status:refundStatus,razorpayRefundId:refund.id,
+        providerCreatedAt:refund.created_at || null,updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:refundStatus === "processed" ? "refund_processed" :
+        refundStatus === "failed" ? "refund_failed" : "refund_in_progress",
+        providerStatus:refundStatus,updatedAt:Timestamp.now()},{merge:true});
+      await bookingRef.set({refundStatus,updatedAt:FieldValue.serverTimestamp()},{merge:true});
+      await db.collection("adminAuditLogs").add({adminUid,action:"booking_refund_initiated",
+        bookingId,refundId:refund.id,amount:payment.amount,currency:payment.currency,createdAt:Timestamp.now()});
+      return {initiated:true,refundId:refund.id,status:refund.status || "pending",amount:payment.amount,currency:payment.currency};
+    } catch (error) {
+      const definiteRejection = error instanceof HttpsError && !providerOutcomeUnknown;
+      await refundRef.set({status:definiteRejection ? "provider_rejected" : "unknown",
+        reconciliationRequired:!definiteRejection,failureCode:error.code || "unknown",updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:definiteRejection ? "refund_failed" : "refund_unknown",
+        reconciliationRequired:!definiteRejection,updatedAt:Timestamp.now()},{merge:true});
+      if (definiteRejection) throw error;
+      console.error("TEMPOYA refund initiation outcome is unknown",error.message);
+      throw new HttpsError("unavailable","Razorpay did not confirm the refund outcome. Reconcile in the provider dashboard before retrying.");
+    }
+  }
+);
+
+exports.refreshTempoyaBookingRefund = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const refundRef = db.doc("bookingRefunds/" + bookingId);
+    const snap = await refundRef.get();
+    if (!snap.exists || !snap.data().razorpayRefundId) throw new HttpsError("not-found","Razorpay refund record not found.");
+    const providerRefund = await razorpayRequest("/refunds/" + encodeURIComponent(snap.data().razorpayRefundId));
+    const status = String(providerRefund.status || "pending");
+    await refundRef.set({status,providerStatus:status,refreshedAt:Timestamp.now()},{merge:true});
+    const lockState = status === "processed" ? "refund_processed" : status === "failed" ? "refund_failed" : "refund_in_progress";
+    await db.doc("bookingFinancialLocks/" + bookingId).set({state:lockState,providerStatus:status,
+      reconciliationRequired:false,updatedAt:Timestamp.now()},{merge:true});
+    await db.doc("bookings/" + bookingId).set({refundStatus:status,updatedAt:FieldValue.serverTimestamp()},{merge:true});
+    await db.collection("adminAuditLogs").add({adminUid,action:"booking_refund_status_refreshed",
+      bookingId,refundId:providerRefund.id,status,createdAt:Timestamp.now()});
+    return {bookingId,refundId:providerRefund.id,status,amount:providerRefund.amount,currency:providerRefund.currency};
+  }
+);
+
+exports.createTempoyaBookingPayoutHold = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const paymentRef = db.doc("bookingPayments/" + bookingId);
+    const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const refundRef = db.doc("bookingRefunds/" + bookingId);
+    const financialLockRef = db.doc("bookingFinancialLocks/" + bookingId);
+    const [bookingSnap,paymentSnap,sessionSnap] = await Promise.all([
+      bookingRef.get(),paymentRef.get(),db.doc("meetingSessions/" + bookingId).get()
+    ]);
+    if (!bookingSnap.exists || !paymentSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found","Booking, payment or meeting session not found.");
+    const booking = bookingSnap.data(), payment = paymentSnap.data(), session = sessionSnap.data();
+    if (payment.status !== "paid" || !payment.razorpayPaymentId) throw new HttpsError("failed-precondition","A captured booking payment is required.");
+    if (!isMeetingFullyConfirmed(session)) {
+      throw new HttpsError("failed-precondition","Both participants must confirm meeting completion before payout.");
+    }
+    if (payment.currency !== "INR") throw new HttpsError("failed-precondition","Razorpay Route transfers are currently configured here for INR only.");
+    if (booking.refundStatus && !["none","failed","initiation_failed"].includes(booking.refundStatus)) {
+      throw new HttpsError("failed-precondition","A booking with a pending or completed refund cannot be paid out.");
+    }
+    const recipientUid = booking.targetUserId;
+    if (typeof recipientUid !== "string" || !recipientUid || !booking.members.includes(recipientUid)) {
+      throw new HttpsError("failed-precondition","The payout recipient is not configured on this booking.");
+    }
+    const recipientSnap = await db.doc("users/" + recipientUid).get();
+    const recipient = recipientSnap.exists ? recipientSnap.data() : {};
+    const linkedAccountId = recipient.razorpayLinkedAccountId;
+    const payoutAmount = Number(booking.payoutAmount);
+    if (recipient.razorpayLinkedAccountStatus !== "activated" ||
+        typeof linkedAccountId !== "string" || !/^acc_[A-Za-z0-9]+$/.test(linkedAccountId) ||
+        !Number.isSafeInteger(payoutAmount) || payoutAmount < 10000 || payoutAmount > payment.amount) {
+      throw new HttpsError("failed-precondition","A verified Razorpay Route linked account and finance-approved payoutAmount (minimum INR 100, in minor units) must be configured by trusted staff first.");
+    }
+    const transferAttemptId = crypto.randomUUID();
+    await db.runTransaction(async tx => {
+      const [current,refund,lock] = await Promise.all([
+        tx.get(payoutRef),tx.get(refundRef),tx.get(financialLockRef)
+      ]);
+      if (!canStartPayout({payout:current.exists ? current.data() : null,
+        refund:refund.exists ? refund.data() : null,lock:lock.exists ? lock.data() : null})) {
+        throw new HttpsError("failed-precondition","A refund or payout already exists, is pending, or requires provider reconciliation.");
+      }
+      tx.set(financialLockRef,{bookingId,state:"payout_in_progress",attemptId:transferAttemptId,
+        updatedAt:Timestamp.now(),updatedBy:adminUid},{merge:true});
+      tx.set(payoutRef,{bookingId,recipientUid,linkedAccountId,paymentId:payment.razorpayPaymentId,
+        amount:payoutAmount,currency:"INR",status:"creating",attemptId:transferAttemptId,
+        createdBy:adminUid,createdAt:Timestamp.now(),provider:"razorpay_route"},{merge:false});
+    });
+    let transferResponse;
+    try {
+      transferResponse = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/transfers", {
+        method:"POST",
+        body:JSON.stringify({transfers:[{account:linkedAccountId,amount:payoutAmount,currency:"INR",on_hold:true,
+          notes:{bookingId,recipientUid,purpose:"tempoya_meeting_payout",attemptId:transferAttemptId}}]})
+      });
+    } catch (error) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw error;
+    }
+    const transfer = transferResponse.items?.[0] || transferResponse.transfers?.[0] || transferResponse;
+    if (!transfer.id) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("unavailable","Razorpay did not return a transfer ID; payout status needs manual reconciliation.");
+    }
+    if (!isTransferHeld(transfer)) {
+      await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,
+        providerSettlementStatus:transfer.settlement_status || null,providerOnHold:transfer.on_hold ?? null,
+        updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("failed-precondition","Razorpay did not confirm that the transfer settlement is on hold. Manual reconciliation is required.");
+    }
+    await payoutRef.set({transferId:transfer.id,status:"hold_created",
+      settlementStatus:transfer.settlement_status,onHold:true,updatedAt:Timestamp.now()},{merge:true});
+    await financialLockRef.set({state:"payout_hold_created",updatedAt:Timestamp.now()},{merge:true});
+    await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_hold_created",
+      bookingId,transferId:transfer.id,recipientUid,amount:payoutAmount,currency:"INR",createdAt:Timestamp.now()});
+    return {created:true,transferId:transfer.id,status:"hold_created",onHold:transfer.on_hold !== false,amount:payoutAmount,currency:"INR"};
+  }
+);
+
+
+exports.refreshTempoyaBookingPayout = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const lockRef = db.doc("bookingFinancialLocks/" + bookingId);
+    const [bookingSnap,payoutSnap] = await Promise.all([bookingRef.get(),payoutRef.get()]);
+    if (!bookingSnap.exists || !payoutSnap.exists) throw new HttpsError("not-found","Booking or payout record not found.");
+    const booking = bookingSnap.data(), payout = payoutSnap.data();
+    if (!payout.paymentId || !payout.attemptId) throw new HttpsError("failed-precondition","Payout lacks its original payment or attempt reference.");
+    let transfer = null;
+    if (payout.transferId) {
+      transfer = await razorpayRequest("/transfers/" + encodeURIComponent(payout.transferId));
+    } else {
+      const collection = await razorpayRequest("/payments/" + encodeURIComponent(payout.paymentId) + "/transfers");
+      const candidates = (collection.items || []).filter(item =>
+        item.notes?.bookingId === bookingId && item.notes?.attemptId === payout.attemptId);
+      if (candidates.length > 1) {
+        await payoutRef.set({status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+        await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+        throw new HttpsError("failed-precondition","Multiple provider transfers match this attempt. Manual reconciliation is required.");
+      }
+      transfer = candidates[0] || null;
+    }
+    if (!transfer) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      return {bookingId,reconciled:false,status:"unknown",message:"No matching provider transfer found. No duplicate transfer was created."};
+    }
+    const expectedRecipient = payout.linkedAccountId;
+    if (transfer.source !== payout.paymentId || transfer.recipient !== expectedRecipient ||
+        transfer.amount !== payout.amount || transfer.currency !== payout.currency ||
+        transfer.notes?.bookingId !== bookingId || transfer.notes?.attemptId !== payout.attemptId) {
+      await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("failed-precondition","Provider transfer details do not match the stored payout. Manual review is required.");
+    }
+    const state = classifyTransfer(transfer);
+    if (state === "unknown") {
+      await payoutRef.set({transferId:transfer.id,status:"unknown",reconciliationRequired:true,
+        providerOnHold:transfer.on_hold ?? null,providerSettlementStatus:transfer.settlement_status || null,
+        providerTransferStatus:transfer.status || null,lastReconciliationAt:Timestamp.now()},{merge:true});
+      await lockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      return {bookingId,transferId:transfer.id,reconciled:false,status:"unknown"};
+    }
+    const nextLock = state === "hold_created" ? "payout_hold_created" :
+      state === "released" ? "payout_released" :
+      state === "failed" ? "payout_failed" : "payout_reversed";
+    await db.runTransaction(async tx => {
+      const current = await tx.get(payoutRef);
+      const lock = await tx.get(lockRef);
+      if (!current.exists || current.data().attemptId !== payout.attemptId ||
+          (lock.exists && lock.data().attemptId && lock.data().attemptId !== payout.attemptId)) {
+        throw new HttpsError("aborted","Payout attempt changed during reconciliation.");
+      }
+      tx.set(payoutRef,{transferId:transfer.id,status:state,onHold:transfer.on_hold,
+        settlementStatus:transfer.settlement_status,providerTransferStatus:transfer.status,
+        reconciliationRequired:false,lastReconciliationAt:Timestamp.now(),updatedAt:Timestamp.now()},{merge:true});
+      tx.set(lockRef,{bookingId,state:nextLock,reconciliationRequired:false,updatedAt:Timestamp.now()},{merge:true});
+    });
+    await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_reconciled",
+      bookingId,transferId:transfer.id,status:state,createdAt:Timestamp.now()});
+    return {bookingId,transferId:transfer.id,reconciled:true,status:state,onHold:transfer.on_hold,
+      settlementStatus:transfer.settlement_status,providerTransferStatus:transfer.status};
+  }
+);
+
+exports.releaseTempoyaBookingPayoutHold = onCall(
+  { region:"asia-south1", invoker:"public", secrets:[RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET], enforceAppCheck:true },
+  async request => {
+    const adminUid = requireTempoyaFinanceAdmin(request);
+    const bookingId = String(request.data?.bookingId || "").trim();
+    if (!bookingId || bookingId.length > 150) throw new HttpsError("invalid-argument","A valid booking is required.");
+    const bookingRef = db.doc("bookings/" + bookingId);
+    const payoutRef = db.doc("bookingPayouts/" + bookingId);
+    const financialLockRef = db.doc("bookingFinancialLocks/" + bookingId);
+    const [bookingSnap,payoutSnap,sessionSnap,refundSnap] = await Promise.all([
+      bookingRef.get(),payoutRef.get(),db.doc("meetingSessions/" + bookingId).get(),db.doc("bookingRefunds/" + bookingId).get()
+    ]);
+    if (!bookingSnap.exists || !payoutSnap.exists || !sessionSnap.exists) throw new HttpsError("not-found","Booking, payout or meeting session not found.");
+    const payout = payoutSnap.data(), session = sessionSnap.data();
+    if (payout.status !== "hold_created" || !payout.transferId) throw new HttpsError("failed-precondition","Only a payout transfer currently on hold can be released.");
+    if (!isMeetingFullyConfirmed(session)) {
+      throw new HttpsError("failed-precondition","Both participants must have confirmed meeting completion.");
+    }
+    if (refundSnap.exists && !["failed","initiation_failed"].includes(refundSnap.data().status)) {
+      throw new HttpsError("failed-precondition","A refund request exists; payout release is blocked.");
+    }
+    await db.runTransaction(async tx => {
+      const current = await tx.get(payoutRef);
+      const lock = await tx.get(financialLockRef);
+      if (!current.exists || current.data().status !== "hold_created" || current.data().transferId !== payout.transferId ||
+          !lock.exists || lock.data().state !== "payout_hold_created") {
+        throw new HttpsError("aborted","Payout status changed; reconcile before attempting release.");
+      }
+      tx.update(payoutRef,{status:"releasing",releaseAttemptedBy:adminUid,releaseAttemptedAt:Timestamp.now()});
+      tx.update(financialLockRef,{state:"payout_releasing",updatedAt:Timestamp.now()});
+    });
+    let released;
+    try {
+      released = await razorpayRequest("/transfers/" + encodeURIComponent(payout.transferId), {
+        method:"PATCH",body:JSON.stringify({on_hold:false})
+      });
+    } catch (error) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw error;
+    }
+    if (!isTransferReleased(released)) {
+      await payoutRef.set({status:"unknown",reconciliationRequired:true,
+        providerSettlementStatus:released.settlement_status || null,updatedAt:Timestamp.now()},{merge:true});
+      await financialLockRef.set({state:"payout_unknown",reconciliationRequired:true,updatedAt:Timestamp.now()},{merge:true});
+      throw new HttpsError("failed-precondition","Razorpay did not confirm release of the settlement hold. Manual reconciliation is required.");
+    }
+    await payoutRef.set({status:"released",onHold:false,settlementStatus:released.settlement_status || "pending",
+      releasedBy:adminUid,releasedAt:Timestamp.now(),updatedAt:Timestamp.now()},{merge:true});
+    await financialLockRef.set({state:"payout_released",updatedAt:Timestamp.now()},{merge:true});
+    await db.collection("adminAuditLogs").add({adminUid,action:"booking_payout_hold_released",
+      bookingId,transferId:payout.transferId,createdAt:Timestamp.now()});
+    return {released:true,transferId:payout.transferId,status:"released",onHold:false,
+      settlementStatus:released.settlement_status || "pending"};
   }
 );
 
