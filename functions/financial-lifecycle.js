@@ -28,7 +28,17 @@ function isTransferHeld(transfer) {
 }
 
 function isTransferReleased(transfer) {
-  return !!transfer && transfer.on_hold === false;
+  return !!transfer && transfer.on_hold === false &&
+    ["pending", "settled"].includes(transfer.settlement_status);
 }
 
-module.exports = { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased };
+function classifyTransfer(transfer) {
+  if (!transfer || !transfer.id) return "unknown";
+  if (transfer.status === "failed") return "failed";
+  if (transfer.status === "reversed") return "reversed";
+  if (isTransferHeld(transfer)) return "hold_created";
+  if (isTransferReleased(transfer)) return "released";
+  return "unknown";
+}
+
+module.exports = { canStartRefund, canStartPayout, isMeetingFullyConfirmed, isTransferHeld, isTransferReleased, classifyTransfer };
