@@ -443,8 +443,7 @@ exports.createTempoyaBookingRefund = onCall(
     try {
       const refund = await razorpayRequest("/payments/" + encodeURIComponent(payment.razorpayPaymentId) + "/refund", {
         method:"POST",
-        headers:{"X-Refund-Idempotency":refundAttemptId},
-        body:JSON.stringify({amount:payment.amount,receipt:"tempoya_" + bookingId.slice(0,24),notes:{bookingId,reason}})
+                body:JSON.stringify({amount:payment.amount,receipt:"tempoya_" + bookingId.slice(0,24),notes:{bookingId,reason}})
       });
       if (!refund.id) {
         providerOutcomeUnknown = true;
