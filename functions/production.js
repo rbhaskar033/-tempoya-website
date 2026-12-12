@@ -524,3 +524,27 @@ exports.updateTempoyaSosCase = onCall({ region: REGION, enforceAppCheck: true },
   });
   return { updated: true, eventId, status };
 });
+
+
+// Admin-only report moderation. All decisions are audited and do not delete the report.
+exports.moderateTempoyaReport = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const adminUid = requireAdmin(req);
+  const reportId = cleanString(req.data?.reportId, 150, "Report");
+  const decision = cleanString(req.data?.decision, 20, "Decision");
+  const note = typeof req.data?.note === "string" ? req.data.note.trim().slice(0, 500) : "";
+  if (!["reviewed", "actioned", "dismissed"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "Choose reviewed, actioned or dismissed.");
+  }
+  const ref = db.doc("reports/" + reportId);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Report not found.");
+    const previousStatus = snap.data().moderationStatus || "pending";
+    tx.update(ref, { moderationStatus: decision, moderationNote: note,
+      moderatedBy: adminUid, moderatedAt: Timestamp.now() });
+    tx.create(db.collection("adminAuditLogs").doc(), {
+      adminUid, action: "report_" + decision, reportId, previousStatus, note, createdAt: Timestamp.now()
+    });
+  });
+  return { moderated: true, reportId, status: decision };
+});
