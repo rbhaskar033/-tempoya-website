@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
         var contactName by remember { mutableStateOf("") }
         var contactPhone by remember { mutableStateOf("") }
         var relationship by remember { mutableStateOf("") }
+        var emergencyContactConsent by remember { mutableStateOf(false) }
         var bookingId by remember { mutableStateOf("") }
         var locationConsent by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,7 +168,8 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(contactName, { contactName = it }, label = { Text("Contact name") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(contactPhone, { contactPhone = it }, label = { Text("Phone (+country code)") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(relationship, { relationship = it }, label = { Text("Relationship") }, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { saveEmergencyContact(contactName, contactPhone, relationship) }, modifier = Modifier.fillMaxWidth()) { Text("Save Emergency Contact") }
+            Row { Checkbox(checked = emergencyContactConsent, onCheckedChange = { emergencyContactConsent = it }); Text("I confirm this person has agreed to be my emergency contact.") }
+            Button(onClick = { saveEmergencyContact(contactName, contactPhone, relationship, emergencyContactConsent) }, enabled = emergencyContactConsent, modifier = Modifier.fillMaxWidth()) { Text("Save Emergency Contact") }
             Button(onClick = { requestSOS() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth()) { Text("SOS") }
             HorizontalDivider()
             Text("Live location — active booking only", style = MaterialTheme.typography.titleLarge)
@@ -192,9 +194,9 @@ class MainActivity : ComponentActivity() {
             .addOnFailureListener { authMessage = it.message ?: "Profile save failed." }
     }
 
-    private fun saveEmergencyContact(name: String, phone: String, relationship: String) {
+    private fun saveEmergencyContact(name: String, phone: String, relationship: String, consent: Boolean) {
         if (name.isBlank() || relationship.isBlank() || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details."; return }
-        functions.getHttpsCallable("saveTempoyaEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to true))
+        functions.getHttpsCallable("saveTempoyaEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to consent))
             .addOnSuccessListener { authMessage = "Emergency contact saved." }.addOnFailureListener { authMessage = it.message ?: "Could not save contact." }
     }
 
