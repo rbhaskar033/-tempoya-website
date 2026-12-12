@@ -5,6 +5,7 @@ import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/
 import { firebaseConfig } from "./firebase-config.js";
 import { recaptchaEnterpriseSiteKey } from "./app-check-config.js";
 
+// Admin UI entry point: all privileged reads and writes are server-authorized callable operations.
 const statusEl = document.getElementById("status");
 const dashboard = document.getElementById("dashboard");
 const refreshButton = document.getElementById("refresh");
