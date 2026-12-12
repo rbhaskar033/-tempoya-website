@@ -72,6 +72,7 @@ jobs:
             reviewTempoyaIdentityVerification
             proposeTempoyaBookingVenue
             respondTempoyaBookingVenue
+            setTempoyaAdminRole
             getTempoyaAdminOverview
             getTempoyaIdentityDocumentUrl
             getTempoyaAdminAuditLogs
