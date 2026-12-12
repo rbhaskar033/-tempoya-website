@@ -74,6 +74,11 @@ jobs:
             respondTempoyaBookingVenue
             getTempoyaAdminOverview
             getTempoyaIdentityDocumentUrl
+            getTempoyaAdminAuditLogs
+            getTempoyaAdminBookings
+            updateTempoyaSosCase
+            moderateTempoyaReport
+            getTempoyaAdminFinancialStatus
             getTempoyaBookingFinancialStatus
             createTempoyaBookingRefund
             refreshTempoyaBookingRefund
