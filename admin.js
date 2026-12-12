@@ -15,6 +15,9 @@ const functions = getFunctions(app, "asia-south1");
 let overviewCall;
 let reviewCall;
 let documentUrlCall;
+let auditCall;
+let bookingsCall;
+let sosUpdateCall;
 let currentUser = null;
 
 function status(message, kind = "") {
@@ -90,6 +93,44 @@ function renderReports(items) {
     card.append(node("p", "From: " + (item.by || "Unknown") + " · Reported user: " + (item.reported || "Unknown")));
     card.append(node("p", "Reason: " + (item.reason || "Not supplied")));
     card.append(node("p", "Received: " + when(item.createdAt)));
+    const actions = node("div", null, "admin-item-actions");
+    for (const state of ["acknowledged", "resolved"]) {
+      const button = node("button", state === "acknowledged" ? "Acknowledge" : "Mark resolved", "admin-btn " + (state === "resolved" ? "danger" : "secondary"));
+      button.type = "button";
+      button.disabled = item.status === "resolved";
+      button.addEventListener("click", async () => {
+        const note = window.prompt("Optional operational note:", "") || "";
+        if (!window.confirm("Confirm SOS case status: " + state + "? This does not send an SMS or phone call.")) return;
+        button.disabled = true;
+        try { await sosUpdateCall({eventId:item.eventId,status:state,note:note.slice(0,500)}); status("SOS case updated. External alert delivery is not implied.", "ok"); await loadDashboard(); }
+        catch(error) { status(error.message || "SOS case could not be updated.", "error"); button.disabled = false; }
+      });
+      actions.append(button);
+    }
+    card.append(actions);
+    list.append(card);
+  }
+}
+function renderBookings(items) {
+  const list = document.getElementById("bookings-list"); clear(list);
+  if (!items?.length) return empty(list, "No bookings have been recorded.");
+  for (const item of items) {
+    const card = node("article", null, "admin-item");
+    card.append(node("strong", "Booking: " + item.bookingId));
+    card.append(node("p", "Status: " + item.status + " · Duration: " + (item.durationMinutes ?? "—") + " minutes"));
+    card.append(node("p", "Participants: " + (item.members || []).join(", ")));
+    card.append(node("p", "Created: " + when(item.createdAt)));
+    list.append(card);
+  }
+}
+function renderAudit(items) {
+  const list = document.getElementById("audit-list"); clear(list);
+  if (!items?.length) return empty(list, "No administrator audit entries are recorded.");
+  for (const item of items) {
+    const card = node("article", null, "admin-item");
+    card.append(node("strong", item.action));
+    card.append(node("p", "Admin: " + (item.adminUid || "Unknown") + " · Target: " + (item.targetUserId || item.bookingId || item.targetEventId || "—")));
+    card.append(node("p", "Time: " + when(item.createdAt)));
     list.append(card);
   }
 }
@@ -112,12 +153,15 @@ async function loadDashboard() {
   try {
     const result = await overviewCall({});
     const data = result.data || {};
+    const [bookingsResult, auditResult] = await Promise.all([bookingsCall({}), auditCall({})]);
     document.getElementById("pending-count").textContent = data.counts?.pendingVerifications ?? "—";
     document.getElementById("reports-count").textContent = data.counts?.reports ?? "—";
     document.getElementById("sos-count").textContent = data.counts?.openSosEvents ?? "—";
     renderVerifications(data.verificationQueue || []);
     renderReports(data.reports || []);
     renderSos(data.sosEvents || []);
+    renderBookings(bookingsResult.data?.bookings || []);
+    renderAudit(auditResult.data?.logs || []);
     dashboard.classList.remove("hidden");
     status("Secure administrator session active. Review decisions are recorded by Firebase.", "ok");
   } catch (error) {
@@ -134,6 +178,9 @@ try {
   overviewCall = httpsCallable(functions, "getTempoyaAdminOverview");
   reviewCall = httpsCallable(functions, "reviewTempoyaIdentityVerification");
   documentUrlCall = httpsCallable(functions, "getTempoyaIdentityDocumentUrl");
+  auditCall = httpsCallable(functions, "getTempoyaAdminAuditLogs");
+  bookingsCall = httpsCallable(functions, "getTempoyaAdminBookings");
+  sosUpdateCall = httpsCallable(functions, "updateTempoyaSosCase");
   onAuthStateChanged(auth, async user => {
     currentUser = user;
     signoutButton.hidden = !user;
