@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
             Row { Checkbox(checked = locationConsent, onCheckedChange = { locationConsent = it }); Text("I consent to share my live location with the other participant for this booking.") }
             Button(onClick = { pendingBookingId = bookingId.trim(); if (!locationConsent) authMessage = "Confirm location-sharing consent first." else beginLocationPermission() }, modifier = Modifier.fillMaxWidth()) { Text("Start Location Sharing") }
             OutlinedButton(onClick = { stopLiveLocationShare() }, modifier = Modifier.fillMaxWidth(), enabled = activeShareId != null) { Text("Stop Location Sharing") }
-            Text("This version sends a consented current-location update while the screen is active. Background tracking and automatic periodic updates are not enabled.", style = MaterialTheme.typography.bodySmall)
+            Text("When you start sharing, TEMPOYA uses an ongoing location foreground service with a visible notification and periodic updates for this accepted booking. Stop sharing anytime; sharing also expires after two hours.", style = MaterialTheme.typography.bodySmall)
             Text(authMessage)
             OutlinedButton(onClick = { auth.signOut(); setContent { MaterialTheme(colorScheme = darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFFEF3F9E))) { NativeOtpScreen() } } }, modifier = Modifier.fillMaxWidth()) { Text("Sign Out") }
         }
