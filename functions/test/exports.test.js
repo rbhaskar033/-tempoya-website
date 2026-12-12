@@ -31,6 +31,7 @@ const expected = [
   "getTempoyaAdminAuditLogs",
   "getTempoyaAdminBookings",
   "updateTempoyaSosCase",
+  "moderateTempoyaReport",
   "getTempoyaBookingFinancialStatus",
   "createTempoyaBookingRefund",
   "refreshTempoyaBookingRefund",
