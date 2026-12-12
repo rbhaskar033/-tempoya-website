@@ -26,6 +26,8 @@ let refundRefreshCall;
 let payoutHoldCall;
 let payoutRefreshCall;
 let payoutReleaseCall;
+let setAdminRoleCall;
+let isSuperAdmin = false;
 let currentUser = null;
 
 function status(message, kind = "") {
@@ -248,6 +250,7 @@ try {
     isTokenAutoRefreshEnabled: true
   });
   overviewCall = httpsCallable(functions, "getTempoyaAdminOverview");
+  setAdminRoleCall = httpsCallable(functions, "setTempoyaAdminRole");
   reviewCall = httpsCallable(functions, "reviewTempoyaIdentityVerification");
   documentUrlCall = httpsCallable(functions, "getTempoyaIdentityDocumentUrl");
   auditCall = httpsCallable(functions, "getTempoyaAdminAuditLogs");
@@ -277,6 +280,8 @@ try {
         status("Access denied. This Firebase account does not have the administrator custom claim.", "error");
         return;
       }
+      isSuperAdmin = token.claims.superAdmin === true;
+      document.getElementById("role-management").classList.toggle("hidden", !isSuperAdmin);
       refreshButton.disabled = false;
       await loadDashboard();
     } catch (error) {
@@ -288,6 +293,24 @@ try {
   status(error.message || "Secure administrator setup failed. Check Firebase App Check configuration.", "error");
 }
 refreshButton.addEventListener("click", loadDashboard);
+async function changeAdminRole(enabled) {
+  if (!isSuperAdmin) return status("Super-admin permission is required.", "error");
+  const targetUid = document.getElementById("admin-target-uid").value.trim();
+  if (!targetUid) return status("Enter the Firebase User UID.", "error");
+  if (!window.confirm((enabled ? "Grant" : "Revoke") + " administrator access for " + targetUid + "?")) return;
+  const buttons = [document.getElementById("grant-admin"), document.getElementById("revoke-admin")];
+  buttons.forEach(button => button.disabled = true);
+  try {
+    await setAdminRoleCall({targetUid, enabled});
+    status("Administrator role updated and audit entry recorded. The target user must refresh their ID token.", "ok");
+    document.getElementById("admin-target-uid").value = "";
+    await loadDashboard();
+  } catch(error) {
+    status(error.message || "Administrator role update failed.", "error");
+  } finally { buttons.forEach(button => button.disabled = false); }
+}
+document.getElementById("grant-admin").addEventListener("click", () => changeAdminRole(true));
+document.getElementById("revoke-admin").addEventListener("click", () => changeAdminRole(false));
 signoutButton.addEventListener("click", async () => {
   await signOut(auth);
   dashboard.classList.add("hidden");
