@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#101a33">
+  <title>TEMPOYA — Secure Admin</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body{background:#f3f5fa;color:#172033;min-height:100vh}
+    .admin-wrap{width:min(1120px,94%);margin:2rem auto 4rem}
+    .admin-head,.admin-panel,.metric{background:#fff;border:1px solid #dce2ed;border-radius:16px;box-shadow:0 8px 24px #1720330a}
+    .admin-head{padding:1.4rem;display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+    .admin-head h1{font-size:clamp(1.5rem,4vw,2.1rem)}
+    .admin-note{color:#596579;margin-top:.35rem}
+    .admin-actions{display:flex;gap:.6rem;flex-wrap:wrap}
+    .admin-btn{border:0;border-radius:9px;padding:.72rem 1rem;font:inherit;font-weight:700;background:#243657;color:white;cursor:pointer}
+    .admin-btn.secondary{background:#e8edf6;color:#243657}
+    .admin-btn.danger{background:#9e2636}
+    .admin-btn:disabled{opacity:.55;cursor:not-allowed}
+    .admin-status{padding:.85rem 1rem;border-radius:10px;background:#e8eefb;color:#23315c;margin:1rem 0}
+    .admin-status.error{background:#ffebee;color:#8a1c1c}
+    .admin-status.ok{background:#e8f5e9;color:#1b5e20}
+    .admin-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin:1rem 0}
+    .metric{padding:1.2rem}.metric span{display:block;color:#596579}.metric strong{display:block;font-size:2rem;margin-top:.3rem}
+    .admin-panel{padding:1.2rem;margin:1rem 0;overflow:hidden}.admin-panel h2{font-size:1.25rem;margin-bottom:.9rem}
+    .admin-list{display:grid;gap:.75rem}
+    .admin-item{border:1px solid #e0e5ee;border-radius:12px;padding:1rem;display:grid;gap:.55rem}
+    .admin-item p{overflow-wrap:anywhere;color:#465064}
+    .admin-item-actions{display:flex;gap:.5rem;flex-wrap:wrap}
+    .empty{color:#657087;padding:.8rem 0}
+    .hidden{display:none!important}
+    @media(max-width:650px){.admin-metrics{grid-template-columns:1fr}.admin-head{align-items:flex-start}}
+  </style>
+</head>
+<body>
+<header class="site-header"><a class="logo" href="index.html">♡ TEMPOYA</a><nav><a href="index.html">Website Home</a></nav></header>
+<main class="admin-wrap">
+  <section class="admin-head">
+    <div><p class="eyebrow">RESTRICTED OPERATIONS</p><h1>Admin Dashboard</h1><p class="admin-note">Access is restricted to Firebase accounts with a verified admin custom claim.</p></div>
+    <div class="admin-actions"><button class="admin-btn secondary" id="refresh" type="button" disabled>Refresh</button><button class="admin-btn secondary" id="signout" type="button" hidden>Sign out</button></div>
+  </section>
+  <p id="status" class="admin-status" role="status" aria-live="polite">Checking secure administrator access…</p>
+  <section id="dashboard" class="hidden">
+    <div class="admin-metrics">
+      <article class="metric"><span>Pending identity reviews</span><strong id="pending-count">—</strong></article>
+      <article class="metric"><span>Reports received</span><strong id="reports-count">—</strong></article>
+      <article class="metric"><span>Open SOS events</span><strong id="sos-count">—</strong></article>
+    </div>
+    <section class="admin-panel"><h2>Identity verification queue</h2><div id="verification-list" class="admin-list"><p class="empty">Loading…</p></div></section>
+    <section class="admin-panel"><h2>User reports</h2><div id="reports-list" class="admin-list"><p class="empty">Loading…</p></div></section>
+    <section class="admin-panel"><h2>SOS events</h2><div id="sos-list" class="admin-list"><p class="empty">Loading…</p></div></section>
+  </section>
+</main>
+<script type="module" src="admin.js"></script>
+</body>
+</html>
