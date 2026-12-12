@@ -1,0 +1,49 @@
+name: TEMPOYA Admin Dashboard Validation
+
+on:
+  pull_request:
+    paths:
+      - "admin.html"
+      - "admin.js"
+      - "functions/production.js"
+      - "functions/test/**"
+      - "functions/package.json"
+      - ".github/workflows/admin-dashboard-validation.yml"
+  push:
+    branches:
+      - "tempoya/admin-dashboard-foundation-20261212"
+    paths:
+      - "admin.html"
+      - "admin.js"
+      - "functions/production.js"
+      - "functions/test/**"
+      - "functions/package.json"
+      - ".github/workflows/admin-dashboard-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-admin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate admin JavaScript syntax
+        run: node --check admin.js
+      - name: Validate Firebase Functions syntax
+        run: node --check functions/index.js && node --check functions/production.js
+      - name: Install Firebase Functions dependencies
+        run: npm install --prefix functions
+      - name: Test Firebase callable exports
+        run: npm --prefix functions test
+      - name: Confirm restricted admin page and security wiring
+        run: |
+          grep -q 'name="robots" content="noindex,nofollow"' admin.html
+          grep -q 'getIdTokenResult' admin.js
+          grep -q 'ReCaptchaEnterpriseProvider' admin.js
+          grep -q 'getTempoyaAdminOverview' admin.js
+          grep -q 'moderateTempoyaReport' admin.js
+          grep -q 'updateTempoyaSosCase' admin.js

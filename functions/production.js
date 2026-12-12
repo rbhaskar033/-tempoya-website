@@ -1,6 +1,7 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
+const { getAuth } = require("firebase-admin/auth");
 const crypto = require("crypto");
 
 const db = getFirestore();
@@ -14,7 +15,7 @@ function blockRefs(a, b) {
 function requireAdmin(req) {
   const uid = uidOf(req);
   const token = req.auth?.token || {};
-  if (token.admin !== true && token.role !== "admin") {
+  if (token.admin !== true && token.role !== "admin" && token.superAdmin !== true) {
     throw new HttpsError("permission-denied", "Administrator access is required.");
   }
   return uid;
@@ -454,4 +455,163 @@ exports.getTempoyaIdentityDocumentUrl = onCall({ region: REGION, enforceAppCheck
     action: "read", expires: Date.now() + 5 * 60 * 1000
   });
   return { url, expiresInSeconds: 300 };
+});
+
+
+// Read-only administrator audit trail. Only verified admin custom claims may access it.
+exports.getTempoyaAdminAuditLogs = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const snap = await db.collection("adminAuditLogs")
+    .orderBy("createdAt", "desc")
+    .limit(50)
+    .get();
+  return {
+    logs: snap.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        action: typeof data.action === "string" ? data.action : "unknown",
+        targetUserId: typeof data.targetUserId === "string" ? data.targetUserId : null,
+        bookingId: typeof data.bookingId === "string" ? data.bookingId : null,
+        adminUid: typeof data.adminUid === "string" ? data.adminUid : null,
+        createdAt: data.createdAt?.toDate?.().toISOString() || null
+      };
+    })
+  };
+});
+
+
+// Admin-only recent booking queue for operations and financial reconciliation.
+exports.getTempoyaAdminBookings = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const snap = await db.collection("bookings").orderBy("createdAt", "desc").limit(40).get();
+  return {
+    bookings: snap.docs.map(doc => {
+      const data = doc.data();
+      return {
+        bookingId: doc.id,
+        members: Array.isArray(data.members) ? data.members.slice(0, 2) : [],
+        status: typeof data.status === "string" ? data.status : "unknown",
+        durationMinutes: Number.isInteger(data.durationMinutes) ? data.durationMinutes : null,
+        createdAt: data.createdAt?.toDate?.().toISOString() || null
+      };
+    })
+  };
+});
+
+// Admin-only SOS case handling. This records operational acknowledgement/resolution;
+// it does not claim that an SMS, phone call or push alert was delivered.
+exports.updateTempoyaSosCase = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const adminUid = requireAdmin(req);
+  const eventId = cleanString(req.data?.eventId, 150, "SOS event");
+  const status = cleanString(req.data?.status, 20, "SOS status");
+  const note = typeof req.data?.note === "string" ? req.data.note.trim().slice(0, 500) : "";
+  if (!["open", "acknowledged", "resolved"].includes(status)) {
+    throw new HttpsError("invalid-argument", "SOS status must be open, acknowledged or resolved.");
+  }
+  const ref = db.doc("sosEvents/" + eventId);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "SOS event not found.");
+    const oldStatus = snap.data().status || "unknown";
+    if (oldStatus === "resolved" && status !== "resolved") {
+      throw new HttpsError("failed-precondition", "A resolved SOS event cannot be reopened from this action.");
+    }
+    tx.update(ref, { status, adminNote: note, reviewedBy: adminUid, reviewedAt: Timestamp.now() });
+    tx.create(db.collection("adminAuditLogs").doc(), {
+      adminUid, action: "sos_case_" + status, targetEventId: eventId,
+      previousStatus: oldStatus, note, createdAt: Timestamp.now()
+    });
+  });
+  return { updated: true, eventId, status };
+});
+
+
+// Admin-only report moderation. All decisions are audited and do not delete the report.
+exports.moderateTempoyaReport = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const adminUid = requireAdmin(req);
+  const reportId = cleanString(req.data?.reportId, 150, "Report");
+  const decision = cleanString(req.data?.decision, 20, "Decision");
+  const note = typeof req.data?.note === "string" ? req.data.note.trim().slice(0, 500) : "";
+  if (!["reviewed", "actioned", "dismissed"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "Choose reviewed, actioned or dismissed.");
+  }
+  const ref = db.doc("reports/" + reportId);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Report not found.");
+    const previousStatus = snap.data().moderationStatus || "pending";
+    tx.update(ref, { moderationStatus: decision, moderationNote: note,
+      moderatedBy: adminUid, moderatedAt: Timestamp.now() });
+    tx.create(db.collection("adminAuditLogs").doc(), {
+      adminUid, action: "report_" + decision, reportId, previousStatus, note, createdAt: Timestamp.now()
+    });
+  });
+  return { moderated: true, reportId, status: decision };
+});
+
+
+// Finance-only administrator view. Unlike the participant callable, this is restricted
+// to an authenticated finance administrator and returns reconciliation-safe fields only.
+exports.getTempoyaAdminFinancialStatus = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const [bookingSnap, sessionSnap, paymentSnap, refundSnap, payoutSnap, lockSnap] = await Promise.all([
+    db.doc("bookings/" + bookingId).get(),
+    db.doc("meetingSessions/" + bookingId).get(),
+    db.doc("bookingPayments/" + bookingId).get(),
+    db.doc("bookingRefunds/" + bookingId).get(),
+    db.doc("bookingPayouts/" + bookingId).get(),
+    db.doc("bookingFinancialLocks/" + bookingId).get()
+  ]);
+  if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+  const booking = bookingSnap.data();
+  const session = sessionSnap.exists ? sessionSnap.data() : {};
+  const payment = paymentSnap.exists ? paymentSnap.data() : {};
+  const refund = refundSnap.exists ? refundSnap.data() : {};
+  const payout = payoutSnap.exists ? payoutSnap.data() : {};
+  const lock = lockSnap.exists ? lockSnap.data() : {};
+  return {
+    bookingId,
+    bookingStatus: booking.status || "unknown",
+    meetingStatus: session.status || booking.meetingStatus || "not_started",
+    completionConfirmations: Object.keys(session.completionConfirmations || {})
+      .filter(uid => session.completionConfirmations[uid] === true).length,
+    paymentStatus: payment.status || "not_paid",
+    currency: payment.currency || null,
+    amount: payment.amount ?? null,
+    refundStatus: refund.status || "none",
+    refundAmount: refund.amount ?? null,
+    payoutStatus: payout.status || "not_configured",
+    payoutCurrency: payout.currency || null,
+    financialLock: lock.state || "none",
+    reconciliationRequired: lock.reconciliationRequired === true ||
+      refund.reconciliationRequired === true || payout.reconciliationRequired === true
+  };
+});
+
+
+// Only a separately bootstrapped super-admin may grant or revoke administrator claims.
+// Ordinary admins cannot elevate themselves or other accounts.
+exports.setTempoyaAdminRole = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const actorUid = uidOf(req);
+  if (req.auth?.token?.superAdmin !== true) {
+    throw new HttpsError("permission-denied", "Super administrator access is required.");
+  }
+  const targetUid = cleanString(req.data?.targetUid, 128, "Target user");
+  const enabled = req.data?.enabled;
+  if (typeof enabled !== "boolean") throw new HttpsError("invalid-argument", "Choose whether to grant or revoke admin access.");
+  if (actorUid === targetUid) throw new HttpsError("failed-precondition", "You cannot change your own administrator role.");
+  const auth = getAuth();
+  const user = await auth.getUser(targetUid);
+  const claims = { ...(user.customClaims || {}) };
+  delete claims.admin;
+  delete claims.role;
+  if (enabled) { claims.admin = true; claims.role = "admin"; }
+  await auth.setCustomUserClaims(targetUid, claims);
+  await db.collection("adminAuditLogs").add({
+    adminUid: actorUid, action: enabled ? "admin_role_granted" : "admin_role_revoked",
+    targetUserId: targetUid, createdAt: Timestamp.now()
+  });
+  return { updated: true, targetUid, admin: enabled };
 });

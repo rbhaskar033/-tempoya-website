@@ -72,8 +72,14 @@ jobs:
             reviewTempoyaIdentityVerification
             proposeTempoyaBookingVenue
             respondTempoyaBookingVenue
+            setTempoyaAdminRole
             getTempoyaAdminOverview
             getTempoyaIdentityDocumentUrl
+            getTempoyaAdminAuditLogs
+            getTempoyaAdminBookings
+            updateTempoyaSosCase
+            moderateTempoyaReport
+            getTempoyaAdminFinancialStatus
             getTempoyaBookingFinancialStatus
             createTempoyaBookingRefund
             refreshTempoyaBookingRefund
