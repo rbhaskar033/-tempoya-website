@@ -455,3 +455,26 @@ exports.getTempoyaIdentityDocumentUrl = onCall({ region: REGION, enforceAppCheck
   });
   return { url, expiresInSeconds: 300 };
 });
+
+
+// Read-only administrator audit trail. Only verified admin custom claims may access it.
+exports.getTempoyaAdminAuditLogs = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const snap = await db.collection("adminAuditLogs")
+    .orderBy("createdAt", "desc")
+    .limit(50)
+    .get();
+  return {
+    logs: snap.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        action: typeof data.action === "string" ? data.action : "unknown",
+        targetUserId: typeof data.targetUserId === "string" ? data.targetUserId : null,
+        bookingId: typeof data.bookingId === "string" ? data.bookingId : null,
+        adminUid: typeof data.adminUid === "string" ? data.adminUid : null,
+        createdAt: data.createdAt?.toDate?.().toISOString() || null
+      };
+    })
+  };
+});
