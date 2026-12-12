@@ -20,6 +20,12 @@ let auditCall;
 let bookingsCall;
 let sosUpdateCall;
 let reportModerationCall;
+let financeStatusCall;
+let refundCall;
+let refundRefreshCall;
+let payoutHoldCall;
+let payoutRefreshCall;
+let payoutReleaseCall;
 let currentUser = null;
 
 function status(message, kind = "") {
@@ -133,6 +139,89 @@ function renderSos(items) {
     list.append(card);
   }
 }
+
+async function runFinanceAction(button, action, label) {
+  const bookingId = button.dataset.bookingId;
+  const reason = action === "refund" ? (window.prompt("Refund reason (required):", "") || "").trim() : "";
+  if (action === "refund" && !reason) return;
+  const warning = action === "refund"
+    ? "Create a refund request through Razorpay for booking " + bookingId + "?"
+    : action === "hold" ? "Create a payout transfer on hold for booking " + bookingId + "?"
+    : action === "release" ? "Release the held payout for booking " + bookingId + "?"
+    : "Refresh provider status for booking " + bookingId + "?";
+  if (!window.confirm(warning + " This action is audited.")) return;
+  button.disabled = true;
+  try {
+    let result;
+    if (action === "refund") result = await refundCall({bookingId,reason});
+    else if (action === "refundRefresh") result = await refundRefreshCall({bookingId});
+    else if (action === "hold") result = await payoutHoldCall({bookingId});
+    else if (action === "payoutRefresh") result = await payoutRefreshCall({bookingId});
+    else result = await payoutReleaseCall({bookingId});
+    status(label + " request completed: " + JSON.stringify(result.data || {}), "ok");
+    await loadDashboard();
+  } catch (error) {
+    status(error.message || (label + " failed. Check provider reconciliation before retrying."), "error");
+    button.disabled = false;
+  }
+}
+function renderBookings(items) {
+  const list = document.getElementById("bookings-list"); clear(list);
+  if (!items?.length) return empty(list, "No bookings have been recorded.");
+  for (const item of items) {
+    const card = node("article", null, "admin-item");
+    card.append(node("strong", "Booking: " + item.bookingId));
+    card.append(node("p", "Status: " + item.status + " · Duration: " + (item.durationMinutes ?? "—") + " minutes"));
+    card.append(node("p", "Participants: " + (item.members || []).join(", ")));
+    card.append(node("p", "Created: " + when(item.createdAt)));
+    const actions = node("div", null, "admin-item-actions");
+    const statusButton = node("button", "Load financial status", "admin-btn secondary");
+    statusButton.type = "button";
+    statusButton.addEventListener("click", async () => {
+      statusButton.disabled = true;
+      try {
+        const result = await financeStatusCall({bookingId:item.bookingId});
+        const data = result.data || {};
+        const summary = "Payment: " + data.paymentStatus + " · Refund: " + data.refundStatus +
+          " · Payout: " + data.payoutStatus + " · Lock: " + data.financialLock +
+          " · Reconciliation required: " + data.reconciliationRequired;
+        card.append(node("p", summary));
+        card.append(node("p", "Amount: " + (data.amount ?? "—") + " " + (data.currency || "") +
+          " · Meeting: " + data.meetingStatus + " · Confirmations: " + data.completionConfirmations));
+      } catch(error) { status(error.message || "Financial status unavailable.", "error"); }
+      finally { statusButton.disabled = false; }
+    });
+    actions.append(statusButton);
+    for (const [action,label,callable] of [
+      ["refund","Create refund",refundCall],
+      ["refundRefresh","Refresh refund",refundRefreshCall],
+      ["hold","Create payout hold",payoutHoldCall],
+      ["payoutRefresh","Refresh payout",payoutRefreshCall],
+      ["release","Release payout",payoutReleaseCall]
+    ]) {
+      const button = node("button", label, "admin-btn " + (action === "refund" || action === "release" ? "danger" : "secondary"));
+      button.type = "button";
+      button.dataset.bookingId = item.bookingId;
+      button.addEventListener("click", () => runFinanceAction(button, action, label));
+      actions.append(button);
+    }
+    card.append(actions);
+    list.append(card);
+  }
+}
+function renderAudit(items) {
+  const list = document.getElementById("audit-list"); clear(list);
+  if (!items?.length) return empty(list, "No administrator audit entries are recorded.");
+  for (const item of items) {
+    const card = node("article", null, "admin-item");
+    card.append(node("strong", item.action));
+    card.append(node("p", "Admin: " + (item.adminUid || "Unknown") + " · Target: " +
+      (item.targetUserId || item.bookingId || item.targetEventId || item.reportId || "—")));
+    card.append(node("p", "Time: " + when(item.createdAt)));
+    list.append(card);
+  }
+}
+
 async function loadDashboard() {
   if (!currentUser) return;
   refreshButton.disabled = true;
@@ -169,6 +258,12 @@ try {
   bookingsCall = httpsCallable(functions, "getTempoyaAdminBookings");
   sosUpdateCall = httpsCallable(functions, "updateTempoyaSosCase");
   reportModerationCall = httpsCallable(functions, "moderateTempoyaReport");
+  financeStatusCall = httpsCallable(functions, "getTempoyaAdminFinancialStatus");
+  refundCall = httpsCallable(functions, "createTempoyaBookingRefund");
+  refundRefreshCall = httpsCallable(functions, "refreshTempoyaBookingRefund");
+  payoutHoldCall = httpsCallable(functions, "createTempoyaBookingPayoutHold");
+  payoutRefreshCall = httpsCallable(functions, "refreshTempoyaBookingPayout");
+  payoutReleaseCall = httpsCallable(functions, "releaseTempoyaBookingPayoutHold");
   onAuthStateChanged(auth, async user => {
     currentUser = user;
     signoutButton.hidden = !user;
