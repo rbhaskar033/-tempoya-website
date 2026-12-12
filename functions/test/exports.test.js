@@ -28,6 +28,7 @@ const expected = [
   "respondTempoyaBookingVenue",
   "getTempoyaAdminOverview",
   "getTempoyaIdentityDocumentUrl",
+  "getTempoyaAdminAuditLogs",
   "getTempoyaBookingFinancialStatus",
   "createTempoyaBookingRefund",
   "refreshTempoyaBookingRefund",
