@@ -15,7 +15,7 @@ function blockRefs(a, b) {
 function requireAdmin(req) {
   const uid = uidOf(req);
   const token = req.auth?.token || {};
-  if (token.admin !== true && token.role !== "admin") {
+  if (token.admin !== true && token.role !== "admin" && token.superAdmin !== true) {
     throw new HttpsError("permission-denied", "Administrator access is required.");
   }
   return uid;
