@@ -478,3 +478,49 @@ exports.getTempoyaAdminAuditLogs = onCall({ region: REGION, enforceAppCheck: tru
     })
   };
 });
+
+
+// Admin-only recent booking queue for operations and financial reconciliation.
+exports.getTempoyaAdminBookings = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const snap = await db.collection("bookings").orderBy("createdAt", "desc").limit(40).get();
+  return {
+    bookings: snap.docs.map(doc => {
+      const data = doc.data();
+      return {
+        bookingId: doc.id,
+        members: Array.isArray(data.members) ? data.members.slice(0, 2) : [],
+        status: typeof data.status === "string" ? data.status : "unknown",
+        durationMinutes: Number.isInteger(data.durationMinutes) ? data.durationMinutes : null,
+        createdAt: data.createdAt?.toDate?.().toISOString() || null
+      };
+    })
+  };
+});
+
+// Admin-only SOS case handling. This records operational acknowledgement/resolution;
+// it does not claim that an SMS, phone call or push alert was delivered.
+exports.updateTempoyaSosCase = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const adminUid = requireAdmin(req);
+  const eventId = cleanString(req.data?.eventId, 150, "SOS event");
+  const status = cleanString(req.data?.status, 20, "SOS status");
+  const note = typeof req.data?.note === "string" ? req.data.note.trim().slice(0, 500) : "";
+  if (!["open", "acknowledged", "resolved"].includes(status)) {
+    throw new HttpsError("invalid-argument", "SOS status must be open, acknowledged or resolved.");
+  }
+  const ref = db.doc("sosEvents/" + eventId);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "SOS event not found.");
+    const oldStatus = snap.data().status || "unknown";
+    if (oldStatus === "resolved" && status !== "resolved") {
+      throw new HttpsError("failed-precondition", "A resolved SOS event cannot be reopened from this action.");
+    }
+    tx.update(ref, { status, adminNote: note, reviewedBy: adminUid, reviewedAt: Timestamp.now() });
+    tx.create(db.collection("adminAuditLogs").doc(), {
+      adminUid, action: "sos_case_" + status, targetEventId: eventId,
+      previousStatus: oldStatus, note, createdAt: Timestamp.now()
+    });
+  });
+  return { updated: true, eventId, status };
+});
