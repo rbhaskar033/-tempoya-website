@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() {
 
     private fun saveEmergencyContact(name: String, phone: String, relationship: String) {
         if (name.isBlank() || relationship.isBlank() || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details."; return }
-        functions.getHttpsCallable("saveEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to true))
+        functions.getHttpsCallable("saveTempoyaEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to true))
             .addOnSuccessListener { authMessage = "Emergency contact saved." }.addOnFailureListener { authMessage = it.message ?: "Could not save contact." }
     }
 
@@ -216,13 +216,13 @@ class MainActivity : ComponentActivity() {
         LocationServices.getFusedLocationProviderClient(this).lastLocation
             .addOnSuccessListener { location ->
                 if (location == null) { authMessage = "No recent location available. Enable device location and retry."; return@addOnSuccessListener }
-                functions.getHttpsCallable("startLiveLocationShare").call(mapOf("bookingId" to bookingId, "consent" to true))
+                functions.getHttpsCallable("startTempoyaLiveLocationShare").call(mapOf("bookingId" to bookingId, "consent" to true))
                     .addOnSuccessListener { result ->
                         val data = result.data as? Map<*, *>
                         val shareId = data?.get("shareId") as? String
                         if (shareId.isNullOrBlank()) { authMessage = "Location share could not be started."; return@addOnSuccessListener }
                         activeShareId = shareId
-                        functions.getHttpsCallable("updateLiveLocationShare").call(mapOf(
+                        functions.getHttpsCallable("updateTempoyaLiveLocationShare").call(mapOf(
                             "shareId" to shareId,
                             "latitude" to location.latitude,
                             "longitude" to location.longitude,
@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
 
     private fun stopLiveLocationShare() {
         val shareId = activeShareId ?: return
-        functions.getHttpsCallable("stopLiveLocationShare").call(mapOf("shareId" to shareId))
+        functions.getHttpsCallable("stopTempoyaLiveLocationShare").call(mapOf("shareId" to shareId))
             .addOnSuccessListener { activeShareId = null; authMessage = "Location sharing stopped and coordinates cleared." }
             .addOnFailureListener { authMessage = it.message ?: "Could not stop location sharing." }
     }
