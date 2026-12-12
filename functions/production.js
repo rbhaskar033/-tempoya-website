@@ -455,3 +455,124 @@ exports.getTempoyaIdentityDocumentUrl = onCall({ region: REGION, enforceAppCheck
   });
   return { url, expiresInSeconds: 300 };
 });
+
+
+// -----------------------------------------------------------------------------
+// Emergency contact and consent-based booking location sharing.
+// Location updates are participant-only and expire after two hours. The Android
+// client currently sends a single current-location update; this is not background
+// or continuous tracking.
+// -----------------------------------------------------------------------------
+exports.saveTempoyaEmergencyContact = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const name = cleanString(req.data?.name, 100, "Contact name");
+  const phone = cleanString(req.data?.phone, 20, "Contact phone");
+  const relationship = cleanString(req.data?.relationship, 60, "Relationship");
+  if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+    throw new HttpsError("invalid-argument", "Enter a valid international phone number.");
+  }
+  if (req.data?.consentConfirmed !== true) {
+    throw new HttpsError("failed-precondition", "Confirm that this contact agreed to be listed as your emergency contact.");
+  }
+  await db.doc("users/" + uid).set({
+    emergencyContact: { name, phone, relationship, consentConfirmed: true, updatedAt: Timestamp.now() },
+    updatedAt: Timestamp.now()
+  }, { merge: true });
+  return { saved: true };
+});
+
+exports.startTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  if (req.data?.consent !== true) throw new HttpsError("failed-precondition", "Explicit location-sharing consent is required.");
+  const bookingRef = db.doc("bookings/" + bookingId);
+  const bookingSnap = await bookingRef.get();
+  if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+  const booking = bookingSnap.data();
+  if (!Array.isArray(booking.members) || booking.members.length !== 2 || !booking.members.includes(uid) ||
+      !["accepted"].includes(booking.status) && booking.meetingStatus !== "active") {
+    throw new HttpsError("permission-denied", "Only participants in an accepted active booking can share location.");
+  }
+  await ensureNotBlocked(booking.members[0], booking.members[1]);
+  const shareId = bookingId + "_" + uid;
+  const now = Timestamp.now();
+  const expiresAt = Timestamp.fromMillis(now.toMillis() + 2 * 60 * 60 * 1000);
+  await db.doc("liveLocationShares/" + shareId).set({
+    bookingId, ownerUid: uid, recipientUid: booking.members.find(member => member !== uid),
+    members: booking.members, consent: true, status: "active", expiresAt,
+    createdAt: now, updatedAt: now
+  }, { merge: true });
+  return { started: true, shareId, expiresAt: expiresAt.toDate().toISOString() };
+});
+
+exports.updateTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const shareId = cleanString(req.data?.shareId, 300, "Location share");
+  const latitude = Number(req.data?.latitude);
+  const longitude = Number(req.data?.longitude);
+  const accuracyMeters = Number(req.data?.accuracyMeters);
+  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+      !Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > 10000) {
+    throw new HttpsError("invalid-argument", "Location coordinates or accuracy are invalid.");
+  }
+  const ref = db.doc("liveLocationShares/" + shareId);
+  const outcome = await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Location share not found.");
+    const share = snap.data();
+    if (share.ownerUid !== uid || share.status !== "active") {
+      throw new HttpsError("permission-denied", "Only the owner can update an active location share.");
+    }
+    const now = Timestamp.now();
+    if (!share.expiresAt || share.expiresAt.toMillis() <= now.toMillis()) {
+      tx.update(ref, { status: "expired", location: FieldValue.delete(), updatedAt: now });
+      return "expired";
+    }
+    const bookingSnap = await tx.get(db.doc("bookings/" + share.bookingId));
+    if (!bookingSnap.exists || (bookingSnap.data().status !== "accepted" &&
+        bookingSnap.data().meetingStatus !== "active")) {
+      tx.update(ref, { status: "stopped", location: FieldValue.delete(), updatedAt: now });
+      return "booking-inactive";
+    }
+    tx.update(ref, { location: { latitude, longitude, accuracyMeters, updatedAt: now }, updatedAt: now });
+    return "updated";
+  });
+  if (outcome === "expired") throw new HttpsError("deadline-exceeded", "Location-sharing session has expired.");
+  if (outcome === "booking-inactive") throw new HttpsError("failed-precondition", "The booking is no longer active.");
+  return { updated: true };
+});
+
+exports.getTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const shareId = cleanString(req.data?.shareId, 300, "Location share");
+  const ref = db.doc("liveLocationShares/" + shareId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "Location share not found.");
+  const share = snap.data();
+  if (!Array.isArray(share.members) || !share.members.includes(uid)) {
+    throw new HttpsError("permission-denied", "Only booking participants can view this location share.");
+  }
+  await ensureNotBlocked(share.members[0], share.members[1]);
+  const now = Timestamp.now();
+  if (share.status === "active" && share.expiresAt?.toMillis() <= now.toMillis()) {
+    await ref.update({ status: "expired", location: FieldValue.delete(), updatedAt: now });
+    return { status: "expired", location: null };
+  }
+  return { status: share.status, location: share.status === "active" ? share.location || null : null,
+    expiresAt: share.expiresAt?.toDate?.().toISOString() || null };
+});
+
+exports.stopTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const uid = uidOf(req);
+  const shareId = cleanString(req.data?.shareId, 300, "Location share");
+  const ref = db.doc("liveLocationShares/" + shareId);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Location share not found.");
+    const share = snap.data();
+    if (share.ownerUid !== uid) throw new HttpsError("permission-denied", "Only the person who started sharing can stop it.");
+    tx.update(ref, { status: "stopped", location: FieldValue.delete(), stoppedAt: Timestamp.now(), updatedAt: Timestamp.now() });
+  });
+  return { stopped: true, locationCleared: true };
+});

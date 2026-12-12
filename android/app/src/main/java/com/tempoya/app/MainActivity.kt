@@ -2,6 +2,7 @@ package com.tempoya.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
 import android.os.Bundle
@@ -150,6 +151,7 @@ class MainActivity : ComponentActivity() {
         var contactName by remember { mutableStateOf("") }
         var contactPhone by remember { mutableStateOf("") }
         var relationship by remember { mutableStateOf("") }
+        var emergencyContactConsent by remember { mutableStateOf(false) }
         var bookingId by remember { mutableStateOf("") }
         var locationConsent by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,7 +169,8 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(contactName, { contactName = it }, label = { Text("Contact name") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(contactPhone, { contactPhone = it }, label = { Text("Phone (+country code)") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(relationship, { relationship = it }, label = { Text("Relationship") }, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { saveEmergencyContact(contactName, contactPhone, relationship) }, modifier = Modifier.fillMaxWidth()) { Text("Save Emergency Contact") }
+            Row { Checkbox(checked = emergencyContactConsent, onCheckedChange = { emergencyContactConsent = it }); Text("I confirm this person has agreed to be my emergency contact.") }
+            Button(onClick = { saveEmergencyContact(contactName, contactPhone, relationship, emergencyContactConsent) }, enabled = emergencyContactConsent, modifier = Modifier.fillMaxWidth()) { Text("Save Emergency Contact") }
             Button(onClick = { requestSOS() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth()) { Text("SOS") }
             HorizontalDivider()
             Text("Live location — active booking only", style = MaterialTheme.typography.titleLarge)
@@ -175,7 +178,7 @@ class MainActivity : ComponentActivity() {
             Row { Checkbox(checked = locationConsent, onCheckedChange = { locationConsent = it }); Text("I consent to share my live location with the other participant for this booking.") }
             Button(onClick = { pendingBookingId = bookingId.trim(); if (!locationConsent) authMessage = "Confirm location-sharing consent first." else beginLocationPermission() }, modifier = Modifier.fillMaxWidth()) { Text("Start Location Sharing") }
             OutlinedButton(onClick = { stopLiveLocationShare() }, modifier = Modifier.fillMaxWidth(), enabled = activeShareId != null) { Text("Stop Location Sharing") }
-            Text("This version sends a consented current-location update while the screen is active. Background tracking and automatic periodic updates are not enabled.", style = MaterialTheme.typography.bodySmall)
+            Text("When you start sharing, TEMPOYA uses an ongoing location foreground service with a visible notification and periodic updates for this accepted booking. Stop sharing anytime; sharing also expires after two hours.", style = MaterialTheme.typography.bodySmall)
             Text(authMessage)
             OutlinedButton(onClick = { auth.signOut(); setContent { MaterialTheme(colorScheme = darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFFEF3F9E))) { NativeOtpScreen() } } }, modifier = Modifier.fillMaxWidth()) { Text("Sign Out") }
         }
@@ -192,9 +195,9 @@ class MainActivity : ComponentActivity() {
             .addOnFailureListener { authMessage = it.message ?: "Profile save failed." }
     }
 
-    private fun saveEmergencyContact(name: String, phone: String, relationship: String) {
-        if (name.isBlank() || relationship.isBlank() || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details."; return }
-        functions.getHttpsCallable("saveEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to true))
+    private fun saveEmergencyContact(name: String, phone: String, relationship: String, consent: Boolean) {
+        if (name.isBlank() || relationship.isBlank() || !consent || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details and confirm consent."; return }
+        functions.getHttpsCallable("saveTempoyaEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to consent))
             .addOnSuccessListener { authMessage = "Emergency contact saved." }.addOnFailureListener { authMessage = it.message ?: "Could not save contact." }
     }
 
@@ -216,19 +219,22 @@ class MainActivity : ComponentActivity() {
         LocationServices.getFusedLocationProviderClient(this).lastLocation
             .addOnSuccessListener { location ->
                 if (location == null) { authMessage = "No recent location available. Enable device location and retry."; return@addOnSuccessListener }
-                functions.getHttpsCallable("startLiveLocationShare").call(mapOf("bookingId" to bookingId, "consent" to true))
+                functions.getHttpsCallable("startTempoyaLiveLocationShare").call(mapOf("bookingId" to bookingId, "consent" to true))
                     .addOnSuccessListener { result ->
                         val data = result.data as? Map<*, *>
                         val shareId = data?.get("shareId") as? String
                         if (shareId.isNullOrBlank()) { authMessage = "Location share could not be started."; return@addOnSuccessListener }
                         activeShareId = shareId
-                        functions.getHttpsCallable("updateLiveLocationShare").call(mapOf(
-                            "shareId" to shareId,
-                            "latitude" to location.latitude,
-                            "longitude" to location.longitude,
-                            "accuracyMeters" to location.accuracy.toDouble()
-                        )).addOnSuccessListener { authMessage = "Location-sharing session active. Current location update sent; stop sharing anytime." }
-                            .addOnFailureListener { authMessage = it.message ?: "Location update failed. Stop the share and retry." }
+                        val serviceIntent = Intent(this, TempoyaLocationService::class.java)
+                            .putExtra(TempoyaLocationService.EXTRA_SHARE_ID, shareId)
+                        try {
+                            ContextCompat.startForegroundService(this, serviceIntent)
+                            authMessage = "Live location sharing started. A visible notification will remain active; stop sharing anytime."
+                        } catch (error: Exception) {
+                            functions.getHttpsCallable("stopTempoyaLiveLocationShare").call(mapOf("shareId" to shareId))
+                            activeShareId = null
+                            authMessage = error.message ?: "Could not start the secure location service. Sharing was cancelled."
+                        }
                     }
                     .addOnFailureListener { authMessage = it.message ?: "Could not start location sharing. Check booking status and consent." }
             }
@@ -237,8 +243,12 @@ class MainActivity : ComponentActivity() {
 
     private fun stopLiveLocationShare() {
         val shareId = activeShareId ?: return
-        functions.getHttpsCallable("stopLiveLocationShare").call(mapOf("shareId" to shareId))
-            .addOnSuccessListener { activeShareId = null; authMessage = "Location sharing stopped and coordinates cleared." }
+        functions.getHttpsCallable("stopTempoyaLiveLocationShare").call(mapOf("shareId" to shareId))
+            .addOnSuccessListener {
+                stopService(Intent(this, TempoyaLocationService::class.java))
+                activeShareId = null
+                authMessage = "Location sharing stopped and coordinates cleared."
+            }
             .addOnFailureListener { authMessage = it.message ?: "Could not stop location sharing." }
     }
 }
