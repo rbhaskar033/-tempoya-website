@@ -136,33 +136,29 @@ function renderSos(items) {
     card.append(node("p", "User: " + (item.uid || "Unknown") + " · Status: " + item.status));
     card.append(node("p", "External alert delivery: " + item.notificationDelivery));
     card.append(node("p", "Received: " + when(item.createdAt)));
+    const actions = node("div", null, "admin-item-actions");
+    for (const state of ["acknowledged", "resolved"]) {
+      const button = node("button", state === "acknowledged" ? "Acknowledge case" : "Mark resolved",
+        "admin-btn " + (state === "resolved" ? "danger" : "secondary"));
+      button.type = "button";
+      button.disabled = item.status === "resolved";
+      button.addEventListener("click", async () => {
+        const note = window.prompt("Optional case note:", "") || "";
+        if (!window.confirm("Confirm SOS case status: " + state + "? This does not send an SMS, phone call or push alert.")) return;
+        button.disabled = true;
+        try {
+          await sosUpdateCall({eventId:item.eventId,status:state,note:note.slice(0,500)});
+          status("SOS case updated and audit entry recorded. External alert delivery is not implied.", "ok");
+          await loadDashboard();
+        } catch(error) {
+          status(error.message || "SOS case update failed.", "error");
+          button.disabled = false;
+        }
+      });
+      actions.append(button);
+    }
+    card.append(actions);
     list.append(card);
-  }
-}
-
-async function runFinanceAction(button, action, label) {
-  const bookingId = button.dataset.bookingId;
-  const reason = action === "refund" ? (window.prompt("Refund reason (required):", "") || "").trim() : "";
-  if (action === "refund" && !reason) return;
-  const warning = action === "refund"
-    ? "Create a refund request through Razorpay for booking " + bookingId + "?"
-    : action === "hold" ? "Create a payout transfer on hold for booking " + bookingId + "?"
-    : action === "release" ? "Release the held payout for booking " + bookingId + "?"
-    : "Refresh provider status for booking " + bookingId + "?";
-  if (!window.confirm(warning + " This action is audited.")) return;
-  button.disabled = true;
-  try {
-    let result;
-    if (action === "refund") result = await refundCall({bookingId,reason});
-    else if (action === "refundRefresh") result = await refundRefreshCall({bookingId});
-    else if (action === "hold") result = await payoutHoldCall({bookingId});
-    else if (action === "payoutRefresh") result = await payoutRefreshCall({bookingId});
-    else result = await payoutReleaseCall({bookingId});
-    status(label + " request completed: " + JSON.stringify(result.data || {}), "ok");
-    await loadDashboard();
-  } catch (error) {
-    status(error.message || (label + " failed. Check provider reconciliation before retrying."), "error");
-    button.disabled = false;
   }
 }
 function renderBookings(items) {
