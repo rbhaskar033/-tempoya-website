@@ -18,6 +18,7 @@ let documentUrlCall;
 let auditCall;
 let bookingsCall;
 let sosUpdateCall;
+let reportModerationCall;
 let currentUser = null;
 
 function status(message, kind = "") {
@@ -93,44 +94,29 @@ function renderReports(items) {
     card.append(node("p", "From: " + (item.by || "Unknown") + " · Reported user: " + (item.reported || "Unknown")));
     card.append(node("p", "Reason: " + (item.reason || "Not supplied")));
     card.append(node("p", "Received: " + when(item.createdAt)));
+    card.append(node("p", "Moderation status: " + (item.moderationStatus || "pending")));
     const actions = node("div", null, "admin-item-actions");
-    for (const state of ["acknowledged", "resolved"]) {
-      const button = node("button", state === "acknowledged" ? "Acknowledge" : "Mark resolved", "admin-btn " + (state === "resolved" ? "danger" : "secondary"));
+    for (const decision of ["reviewed", "actioned", "dismissed"]) {
+      const button = node("button", decision[0].toUpperCase() + decision.slice(1),
+        "admin-btn " + (decision === "dismissed" ? "danger" : "secondary"));
       button.type = "button";
-      button.disabled = item.status === "resolved";
+      button.disabled = ["reviewed", "actioned", "dismissed"].includes(item.moderationStatus);
       button.addEventListener("click", async () => {
-        const note = window.prompt("Optional operational note:", "") || "";
-        if (!window.confirm("Confirm SOS case status: " + state + "? This does not send an SMS or phone call.")) return;
+        const note = window.prompt("Optional moderation note:", "") || "";
+        if (!window.confirm("Confirm report decision: " + decision + "?")) return;
         button.disabled = true;
-        try { await sosUpdateCall({eventId:item.eventId,status:state,note:note.slice(0,500)}); status("SOS case updated. External alert delivery is not implied.", "ok"); await loadDashboard(); }
-        catch(error) { status(error.message || "SOS case could not be updated.", "error"); button.disabled = false; }
+        try {
+          await reportModerationCall({reportId:item.reportId,decision,note:note.slice(0,500)});
+          status("Report moderation decision saved and audited.", "ok");
+          await loadDashboard();
+        } catch(error) {
+          status(error.message || "Report moderation failed.", "error");
+          button.disabled = false;
+        }
       });
       actions.append(button);
     }
     card.append(actions);
-    list.append(card);
-  }
-}
-function renderBookings(items) {
-  const list = document.getElementById("bookings-list"); clear(list);
-  if (!items?.length) return empty(list, "No bookings have been recorded.");
-  for (const item of items) {
-    const card = node("article", null, "admin-item");
-    card.append(node("strong", "Booking: " + item.bookingId));
-    card.append(node("p", "Status: " + item.status + " · Duration: " + (item.durationMinutes ?? "—") + " minutes"));
-    card.append(node("p", "Participants: " + (item.members || []).join(", ")));
-    card.append(node("p", "Created: " + when(item.createdAt)));
-    list.append(card);
-  }
-}
-function renderAudit(items) {
-  const list = document.getElementById("audit-list"); clear(list);
-  if (!items?.length) return empty(list, "No administrator audit entries are recorded.");
-  for (const item of items) {
-    const card = node("article", null, "admin-item");
-    card.append(node("strong", item.action));
-    card.append(node("p", "Admin: " + (item.adminUid || "Unknown") + " · Target: " + (item.targetUserId || item.bookingId || item.targetEventId || "—")));
-    card.append(node("p", "Time: " + when(item.createdAt)));
     list.append(card);
   }
 }
@@ -181,6 +167,7 @@ try {
   auditCall = httpsCallable(functions, "getTempoyaAdminAuditLogs");
   bookingsCall = httpsCallable(functions, "getTempoyaAdminBookings");
   sosUpdateCall = httpsCallable(functions, "updateTempoyaSosCase");
+  reportModerationCall = httpsCallable(functions, "moderateTempoyaReport");
   onAuthStateChanged(auth, async user => {
     currentUser = user;
     signoutButton.hidden = !user;
