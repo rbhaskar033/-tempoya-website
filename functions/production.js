@@ -1,6 +1,7 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
+const { getAuth } = require("firebase-admin/auth");
 const crypto = require("crypto");
 
 const db = getFirestore();
@@ -587,4 +588,30 @@ exports.getTempoyaAdminFinancialStatus = onCall({ region: REGION, enforceAppChec
     reconciliationRequired: lock.reconciliationRequired === true ||
       refund.reconciliationRequired === true || payout.reconciliationRequired === true
   };
+});
+
+
+// Only a separately bootstrapped super-admin may grant or revoke administrator claims.
+// Ordinary admins cannot elevate themselves or other accounts.
+exports.setTempoyaAdminRole = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  const actorUid = uidOf(req);
+  if (req.auth?.token?.superAdmin !== true) {
+    throw new HttpsError("permission-denied", "Super administrator access is required.");
+  }
+  const targetUid = cleanString(req.data?.targetUid, 128, "Target user");
+  const enabled = req.data?.enabled;
+  if (typeof enabled !== "boolean") throw new HttpsError("invalid-argument", "Choose whether to grant or revoke admin access.");
+  if (actorUid === targetUid) throw new HttpsError("failed-precondition", "You cannot change your own administrator role.");
+  const auth = getAuth();
+  const user = await auth.getUser(targetUid);
+  const claims = { ...(user.customClaims || {}) };
+  delete claims.admin;
+  delete claims.role;
+  if (enabled) { claims.admin = true; claims.role = "admin"; }
+  await auth.setCustomUserClaims(targetUid, claims);
+  await db.collection("adminAuditLogs").add({
+    adminUid: actorUid, action: enabled ? "admin_role_granted" : "admin_role_revoked",
+    targetUserId: targetUid, createdAt: Timestamp.now()
+  });
+  return { updated: true, targetUid, admin: enabled };
 });
