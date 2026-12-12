@@ -468,7 +468,7 @@ exports.saveTempoyaEmergencyContact = onCall({ region: REGION, enforceAppCheck: 
   const name = cleanString(req.data?.name, 100, "Contact name");
   const phone = cleanString(req.data?.phone, 20, "Contact phone");
   const relationship = cleanString(req.data?.relationship, 60, "Relationship");
-  if (!/^\\+[1-9]\\d{7,14}$/.test(phone)) {
+  if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
     throw new HttpsError("invalid-argument", "Enter a valid international phone number.");
   }
   if (req.data?.consentConfirmed !== true) {
