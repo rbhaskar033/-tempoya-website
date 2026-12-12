@@ -517,7 +517,7 @@ exports.updateTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppChec
     throw new HttpsError("invalid-argument", "Location coordinates or accuracy are invalid.");
   }
   const ref = db.doc("liveLocationShares/" + shareId);
-  await db.runTransaction(async tx => {
+  const outcome = await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Location share not found.");
     const share = snap.data();
@@ -527,16 +527,19 @@ exports.updateTempoyaLiveLocationShare = onCall({ region: REGION, enforceAppChec
     const now = Timestamp.now();
     if (!share.expiresAt || share.expiresAt.toMillis() <= now.toMillis()) {
       tx.update(ref, { status: "expired", location: FieldValue.delete(), updatedAt: now });
-      throw new HttpsError("deadline-exceeded", "Location-sharing session has expired.");
+      return "expired";
     }
     const bookingSnap = await tx.get(db.doc("bookings/" + share.bookingId));
-    if (!bookingSnap.exists || !["accepted"].includes(bookingSnap.data().status) &&
-        bookingSnap.data().meetingStatus !== "active") {
+    if (!bookingSnap.exists || (bookingSnap.data().status !== "accepted" &&
+        bookingSnap.data().meetingStatus !== "active")) {
       tx.update(ref, { status: "stopped", location: FieldValue.delete(), updatedAt: now });
-      throw new HttpsError("failed-precondition", "The booking is no longer active.");
+      return "booking-inactive";
     }
     tx.update(ref, { location: { latitude, longitude, accuracyMeters, updatedAt: now }, updatedAt: now });
+    return "updated";
   });
+  if (outcome === "expired") throw new HttpsError("deadline-exceeded", "Location-sharing session has expired.");
+  if (outcome === "booking-inactive") throw new HttpsError("failed-precondition", "The booking is no longer active.");
   return { updated: true };
 });
 
