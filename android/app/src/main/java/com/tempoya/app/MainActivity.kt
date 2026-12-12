@@ -195,7 +195,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveEmergencyContact(name: String, phone: String, relationship: String, consent: Boolean) {
-        if (name.isBlank() || relationship.isBlank() || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details."; return }
+        if (name.isBlank() || relationship.isBlank() || !consent || !phone.matches(Regex("^\\+[1-9]\\d{7,14}$"))) { authMessage = "Enter valid emergency contact details and confirm consent."; return }
         functions.getHttpsCallable("saveTempoyaEmergencyContact").call(mapOf("name" to name, "phone" to phone, "relationship" to relationship, "consentConfirmed" to consent))
             .addOnSuccessListener { authMessage = "Emergency contact saved." }.addOnFailureListener { authMessage = it.message ?: "Could not save contact." }
     }
