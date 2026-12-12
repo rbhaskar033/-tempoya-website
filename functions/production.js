@@ -548,3 +548,43 @@ exports.moderateTempoyaReport = onCall({ region: REGION, enforceAppCheck: true }
   });
   return { moderated: true, reportId, status: decision };
 });
+
+
+// Finance-only administrator view. Unlike the participant callable, this is restricted
+// to an authenticated finance administrator and returns reconciliation-safe fields only.
+exports.getTempoyaAdminFinancialStatus = onCall({ region: REGION, enforceAppCheck: true }, async req => {
+  requireAdmin(req);
+  const bookingId = cleanString(req.data?.bookingId, 150, "Booking");
+  const [bookingSnap, sessionSnap, paymentSnap, refundSnap, payoutSnap, lockSnap] = await Promise.all([
+    db.doc("bookings/" + bookingId).get(),
+    db.doc("meetingSessions/" + bookingId).get(),
+    db.doc("bookingPayments/" + bookingId).get(),
+    db.doc("bookingRefunds/" + bookingId).get(),
+    db.doc("bookingPayouts/" + bookingId).get(),
+    db.doc("bookingFinancialLocks/" + bookingId).get()
+  ]);
+  if (!bookingSnap.exists) throw new HttpsError("not-found", "Booking not found.");
+  const booking = bookingSnap.data();
+  const session = sessionSnap.exists ? sessionSnap.data() : {};
+  const payment = paymentSnap.exists ? paymentSnap.data() : {};
+  const refund = refundSnap.exists ? refundSnap.data() : {};
+  const payout = payoutSnap.exists ? payoutSnap.data() : {};
+  const lock = lockSnap.exists ? lockSnap.data() : {};
+  return {
+    bookingId,
+    bookingStatus: booking.status || "unknown",
+    meetingStatus: session.status || booking.meetingStatus || "not_started",
+    completionConfirmations: Object.keys(session.completionConfirmations || {})
+      .filter(uid => session.completionConfirmations[uid] === true).length,
+    paymentStatus: payment.status || "not_paid",
+    currency: payment.currency || null,
+    amount: payment.amount ?? null,
+    refundStatus: refund.status || "none",
+    refundAmount: refund.amount ?? null,
+    payoutStatus: payout.status || "not_configured",
+    payoutCurrency: payout.currency || null,
+    financialLock: lock.state || "none",
+    reconciliationRequired: lock.reconciliationRequired === true ||
+      refund.reconciliationRequired === true || payout.reconciliationRequired === true
+  };
+});
