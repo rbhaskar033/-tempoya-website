@@ -52,6 +52,7 @@
     <section class="admin-panel"><h2>User reports</h2><p class="admin-note">Moderation decisions are recorded in the administrator audit log.</p><div id="reports-list" class="admin-list"><p class="empty">Loading…</p></div></section>
     <section class="admin-panel"><h2>SOS events</h2><div id="sos-list" class="admin-list"><p class="empty">Loading…</p></div></section>
     <section class="admin-panel"><h2>Recent bookings & financial management</h2><p class="admin-note">Refunds and payout actions call server-side Razorpay workflows. Review status before confirming; uncertain provider outcomes require reconciliation.</p><div id="bookings-list" class="admin-list"><p class="empty">Loading…</p></div></section>
+    <section id="role-management" class="admin-panel hidden"><h2>Administrator role management</h2><p class="admin-note">Super-admin only. Grant or revoke access for an existing Firebase Auth user. Every change is audited.</p><label for="admin-target-uid">Firebase User UID</label><input id="admin-target-uid" autocomplete="off" spellcheck="false"><div class="admin-item-actions"><button id="grant-admin" class="admin-btn" type="button">Grant admin</button><button id="revoke-admin" class="admin-btn danger" type="button">Revoke admin</button></div></section>
     <section class="admin-panel"><h2>Administrator audit log</h2><div id="audit-list" class="admin-list"><p class="empty">Loading…</p></div></section>
   </section>
 </main>
