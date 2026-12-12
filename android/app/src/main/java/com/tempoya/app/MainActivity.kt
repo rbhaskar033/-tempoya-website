@@ -2,6 +2,7 @@ package com.tempoya.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
 import android.os.Bundle
@@ -224,13 +225,16 @@ class MainActivity : ComponentActivity() {
                         val shareId = data?.get("shareId") as? String
                         if (shareId.isNullOrBlank()) { authMessage = "Location share could not be started."; return@addOnSuccessListener }
                         activeShareId = shareId
-                        functions.getHttpsCallable("updateTempoyaLiveLocationShare").call(mapOf(
-                            "shareId" to shareId,
-                            "latitude" to location.latitude,
-                            "longitude" to location.longitude,
-                            "accuracyMeters" to location.accuracy.toDouble()
-                        )).addOnSuccessListener { authMessage = "Location-sharing session active. Current location update sent; stop sharing anytime." }
-                            .addOnFailureListener { authMessage = it.message ?: "Location update failed. Stop the share and retry." }
+                        val serviceIntent = Intent(this, TempoyaLocationService::class.java)
+                            .putExtra(TempoyaLocationService.EXTRA_SHARE_ID, shareId)
+                        try {
+                            ContextCompat.startForegroundService(this, serviceIntent)
+                            authMessage = "Live location sharing started. A visible notification will remain active; stop sharing anytime."
+                        } catch (error: Exception) {
+                            functions.getHttpsCallable("stopTempoyaLiveLocationShare").call(mapOf("shareId" to shareId))
+                            activeShareId = null
+                            authMessage = error.message ?: "Could not start the secure location service. Sharing was cancelled."
+                        }
                     }
                     .addOnFailureListener { authMessage = it.message ?: "Could not start location sharing. Check booking status and consent." }
             }
@@ -240,7 +244,11 @@ class MainActivity : ComponentActivity() {
     private fun stopLiveLocationShare() {
         val shareId = activeShareId ?: return
         functions.getHttpsCallable("stopTempoyaLiveLocationShare").call(mapOf("shareId" to shareId))
-            .addOnSuccessListener { activeShareId = null; authMessage = "Location sharing stopped and coordinates cleared." }
+            .addOnSuccessListener {
+                stopService(Intent(this, TempoyaLocationService::class.java))
+                activeShareId = null
+                authMessage = "Location sharing stopped and coordinates cleared."
+            }
             .addOnFailureListener { authMessage = it.message ?: "Could not stop location sharing." }
     }
 }
