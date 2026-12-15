@@ -101,29 +101,42 @@ if (form) {
       const app = initializeApp(firebaseConfig);
       // Initialize Firebase App Check before Firebase Auth requests. This site key
       // must match the reCAPTCHA Enterprise key registered for this Firebase web app.
+      let appCheckReady = false;
       try {
+        if (!recaptchaEnterpriseSiteKey || String(recaptchaEnterpriseSiteKey).includes("PASTE_")) {
+          throw new Error("Missing or placeholder reCAPTCHA Enterprise site key.");
+        }
         initializeAppCheck(app, {
           provider: new ReCaptchaEnterpriseProvider(recaptchaEnterpriseSiteKey),
           isTokenAutoRefreshEnabled: true
         });
+        appCheckReady = true;
       } catch (appCheckError) {
         console.error("TEMPOYA Firebase App Check initialization error", appCheckError);
-        say("App Check could not initialize. Verify the registered reCAPTCHA Enterprise site key and authorized domain.");
+        say("App Check could not initialize. OTP sign-in is disabled until the registered reCAPTCHA Enterprise site key and authorized domain are verified.");
+        sendButton.disabled = true;
+        verifyButton.disabled = true;
+        signOutButton.hidden = true;
       }
-      auth = getAuth(app);
-      auth.useDeviceLanguage();
 
-      onAuthStateChanged(auth, user => {
-        currentUser = user;
-        updateButtons();
-        // Do not overwrite the active OTP prompt when Firebase reports an existing session.
-        if (confirmationResult) return;
-        if (user) {
-          say("Phone verified and signed in. Phone: " + (user.phoneNumber || "verified") + ". UID: " + user.uid);
-        } else {
-          say("Not signed in. Enter your phone number and request an SMS code.");
-        }
-      });
+      // Fail closed: do not initialize or expose Firebase Auth actions unless App Check
+      // was initialized successfully for this web app.
+      if (appCheckReady) {
+        auth = getAuth(app);
+        auth.useDeviceLanguage();
+
+        onAuthStateChanged(auth, user => {
+          currentUser = user;
+          updateButtons();
+          // Do not overwrite the active OTP prompt when Firebase reports an existing session.
+          if (confirmationResult) return;
+          if (user) {
+            say("Phone verified and signed in. Phone: " + (user.phoneNumber || "verified") + ". UID: " + user.uid);
+          } else {
+            say("Not signed in. Enter your phone number and request an SMS code.");
+          }
+        });
+      }
     } catch (error) {
       say("Firebase initialization failed. Check the Web App configuration and reload.");
       sendButton.disabled = true;
