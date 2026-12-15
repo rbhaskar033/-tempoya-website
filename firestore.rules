@@ -55,6 +55,11 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(request.auth.uid))
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age is int
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.age >= 18
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified'
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.age is int
+          && get(/databases/$(database)/documents/users/$(userId)).data.age >= 18
+          && get(/databases/$(database)/documents/users/$(userId)).data.verificationStatus == 'verified'
           && resource.data.discoverable == true);
       allow create, update: if owner(userId)
         && request.resource.data.keys().hasOnly(['displayName','age','gender','country','preferredLanguage','photoURL','bio','discoverable','updatedAt'])
