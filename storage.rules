@@ -1,9 +1,29 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Each signed-in user may upload/read only their own profile photo.
+    function isVerifiedAdult(userId) {
+      return firestore.exists(/databases/(default)/documents/users/$(userId))
+        && firestore.get(/databases/(default)/documents/users/$(userId)).data.age is int
+        && firestore.get(/databases/(default)/documents/users/$(userId)).data.age >= 18
+        && firestore.get(/databases/(default)/documents/users/$(userId)).data.verificationStatus == 'verified';
+    }
+
+    function isMatchMember(matchId) {
+      let matchData = firestore.get(/databases/(default)/documents/matches/$(matchId)).data;
+      return request.auth != null
+        && request.auth.uid in matchData.members
+        && !firestore.exists(/databases/(default)/documents/blocks/$(matchData.members[0] + '_' + matchData.members[1]))
+        && !firestore.exists(/databases/(default)/documents/blocks/$(matchData.members[1] + '_' + matchData.members[0]));
+    }
+
+    // Profile photos are private to their owner until both the profile owner
+    // and the signed-in viewer are verified adults and the owner publishes discovery.
     match /profilePhotos/{userId}/{fileName} {
-      allow read: if request.auth != null && (request.auth.uid == userId || (firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.discoverable == true));
+      allow read: if request.auth != null
+        && (request.auth.uid == userId
+          || (isVerifiedAdult(request.auth.uid)
+            && isVerifiedAdult(userId)
+            && firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.discoverable == true));
       allow create, update: if request.auth != null
         && request.auth.uid == userId
         && request.resource.size <= 2 * 1024 * 1024
@@ -11,15 +31,14 @@ service firebase.storage {
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
-    // Chat photos: only signed-in members of the mutual match can read them.
-    // Files are immutable; each sender can create files only in their own folder.
+    // Chat photos are readable only by verified members while their match
+    // remains unblocked. Files are immutable after upload.
     match /chatPhotos/{matchId}/{userId}/{fileName} {
-      function isMatchMember() {
-        return request.auth != null
-          && request.auth.uid in firestore.get(/databases/(default)/documents/matches/$(matchId)).data.members;
-      }
-      allow read: if isMatchMember();
-      allow create: if isMatchMember()
+      allow read: if isMatchMember(matchId)
+        && isVerifiedAdult(request.auth.uid)
+        && isVerifiedAdult(userId);
+      allow create: if isMatchMember(matchId)
+        && isVerifiedAdult(request.auth.uid)
         && request.auth.uid == userId
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
