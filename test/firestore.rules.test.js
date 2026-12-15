@@ -76,6 +76,18 @@ test("public profiles require verified adult owner and verified adult viewer", a
   await assertFails(getDoc(doc(pendingViewer, "publicProfiles/alice")));
 });
 
+test("blocking either direction hides public profiles and profile photos", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), "blocks/charlie_alice"), {
+      by: "charlie", blocked: "alice", createdAt: new Date()
+    });
+  });
+  const db = env.authenticatedContext("charlie").firestore();
+  await assertFails(getDoc(doc(db, "publicProfiles/alice")));
+  const storage = env.authenticatedContext("charlie").storage();
+  await assertFails(getBytes(ref(storage, "profilePhotos/alice/profile")));
+});
+
 test("profile photos remain private until both users are verified adults", async () => {
   const verifiedViewer = env.authenticatedContext("charlie").storage();
   await assertSucceeds(getBytes(ref(verifiedViewer, "profilePhotos/alice/profile")));
