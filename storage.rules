@@ -23,6 +23,8 @@ service firebase.storage {
         && (request.auth.uid == userId
           || (isVerifiedAdult(request.auth.uid)
             && isVerifiedAdult(userId)
+            && !firestore.exists(/databases/(default)/documents/blocks/$(request.auth.uid + '_' + userId))
+            && !firestore.exists(/databases/(default)/documents/blocks/$(userId + '_' + request.auth.uid))
             && firestore.get(/databases/(default)/documents/publicProfiles/$(userId)).data.discoverable == true));
       allow create, update: if request.auth != null
         && request.auth.uid == userId
