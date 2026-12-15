@@ -60,6 +60,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(userId)).data.age is int
           && get(/databases/$(database)/documents/users/$(userId)).data.age >= 18
           && get(/databases/$(database)/documents/users/$(userId)).data.verificationStatus == 'verified'
+          && !isBlockedBetween(request.auth.uid, userId)
           && resource.data.discoverable == true);
       allow create, update: if owner(userId)
         && request.resource.data.keys().hasOnly(['displayName','age','gender','country','preferredLanguage','photoURL','bio','discoverable','updatedAt'])
